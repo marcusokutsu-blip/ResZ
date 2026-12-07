@@ -73,3 +73,12 @@ Node 22 or newer:
 ```bash
 npm test
 ```
+
+## Stronger residual compressor (2026-12-07)
+
+- Lag-2 residual seat added (method 5).
+- Residual-of-residual candidates expanded; size gate unchanged.
+- Format-aware front-end (`src/format.ts`) for MP3 sync and MP4 ftyp: reversible header accounting before residual seats.
+- K-Dropz residual-token interface (`src/kdropz.ts`): serialize token → format-aware residual compress → dual-inverse restore.
+
+Compression remains lossless. The residual stream is the compressor; dual inverse is recovery. Size gate refuses expansion.

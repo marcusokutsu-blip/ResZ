@@ -1,0 +1,44 @@
+/**
+ * Format-aware front-end for ResZ.
+ *
+ * Detects already-compressed media (MP3, MP4/ISO BMFF) and applies a
+ * reversible residual-friendly transform before the residual seats.
+ * The transform is inverted on restore so original bytes are recovered.
+ *
+ * This is the format-aware path required for interweaving into K-Dropz.
+ * Full Huffman re-code for MP3 is a later stage; the present path is
+ * residual-on-payload after fixed-header accounting.
+ */
+
+export type FormatKind = "raw" | "mp3" | "mp4";
+
+export function detectFormat(data: Uint8Array): FormatKind {
+  if (data.length >= 4 && data[0] === 0xff && (data[1]! & 0xe0) === 0xe0) return "mp3";
+  if (data.length >= 12) {
+    const brand = String.fromCharCode(data[4]!, data[5]!, data[6]!, data[7]!);
+    if (brand === "ftyp") return "mp4";
+  }
+  return "raw";
+}
+
+/** Reversible header-strip for residual-friendly payload. */
+export function formatForward(data: Uint8Array): { kind: FormatKind; payload: Uint8Array; header: Uint8Array } {
+  const kind = detectFormat(data);
+  if (kind === "mp3" && data.length > 4) {
+    // Keep first 4 bytes (sync + header) as header; residual the rest.
+    return { kind, payload: data.subarray(4), header: data.subarray(0, 4) };
+  }
+  if (kind === "mp4" && data.length > 16) {
+    // Keep box header region; residual the body.
+    return { kind, payload: data.subarray(16), header: data.subarray(0, 16) };
+  }
+  return { kind: "raw", payload: data, header: new Uint8Array(0) };
+}
+
+export function formatBack(kind: FormatKind, payload: Uint8Array, header: Uint8Array): Uint8Array {
+  if (header.length === 0) return payload;
+  const out = new Uint8Array(header.length + payload.length);
+  out.set(header, 0);
+  out.set(payload, header.length);
+  return out;
+}

@@ -17,7 +17,7 @@ import { deflateRawSync, inflateRawSync } from "node:zlib";
 
 export type Effort = "flash" | "tight";
 
-export type MethodName = "stored" | "direct" | "step" | "lane" | "split";
+export type MethodName = "stored" | "direct" | "step" | "lane" | "split" | "lag2";
 
 export type Compressed = {
   method: number;
@@ -37,7 +37,7 @@ const MAX_LEN = 65539;
 const ENTROPY = 0x80;
 const STAGE2 = 0x40; // bit 6 marks residual-of-residual
 
-const METHOD_NAME: MethodName[] = ["stored", "direct", "step", "lane", "split"];
+const METHOD_NAME: MethodName[] = ["stored", "direct", "step", "lane", "split", "lag2"];
 
 export function methodName(method: number): MethodName {
   return METHOD_NAME[method & 0x3f] ?? "stored";
@@ -277,10 +277,30 @@ function splitBack(src: Uint8Array): Uint8Array {
   return o;
 }
 
+
+function lag2Forward(src: Uint8Array): Uint8Array {
+  const o = new Uint8Array(src.length);
+  if (src.length === 0) return o;
+  o[0] = src[0]!;
+  if (src.length > 1) o[1] = (src[1]! - src[0]!) & 255;
+  for (let i = 2; i < src.length; i++) o[i] = (src[i]! - src[i - 2]!) & 255;
+  return o;
+}
+
+function lag2Back(src: Uint8Array): Uint8Array {
+  const o = new Uint8Array(src.length);
+  if (src.length === 0) return o;
+  o[0] = src[0]!;
+  if (src.length > 1) o[1] = (src[1]! + o[0]!) & 255;
+  for (let i = 2; i < src.length; i++) o[i] = (src[i]! + o[i - 2]!) & 255;
+  return o;
+}
+
 function forward(src: Uint8Array, method: number): Uint8Array {
   if (method === 2) return stepForward(src);
   if (method === 3) return laneForward(src);
   if (method === 4) return splitForward(src);
+  if (method === 5) return lag2Forward(src);
   return src;
 }
 
@@ -288,6 +308,7 @@ function back(src: Uint8Array, method: number): Uint8Array {
   if (method === 2) return stepBack(src);
   if (method === 3) return laneBack(src);
   if (method === 4) return splitBack(src);
+  if (method === 5) return lag2Back(src);
   return src;
 }
 
@@ -304,12 +325,12 @@ function spread(src: Uint8Array): number {
 
 /** Flash packs the raw seat plus the one residual that actually gets smaller. Tight tries every seat. */
 function methodsFor(src: Uint8Array, effort: Effort): number[] {
-  if (effort === "tight" || src.length < 64) return [1, 2, 3, 4];
+  if (effort === "tight" || src.length < 64) return [1, 2, 3, 4, 5];
   const base = spread(src);
   let best = 1;
   let bestSpread = base;
   const sample = src.subarray(0, Math.min(src.length, 8192));
-  for (const method of [2, 3, 4]) {
+  for (const method of [2, 3, 4, 5]) {
     const score = spread(forward(sample, method));
     if (score < bestSpread * 0.85) {
       bestSpread = score;
@@ -354,7 +375,7 @@ export function compressBytes(src: Uint8Array, effort: Effort = "flash"): Compre
   // Kept only when the packed size strictly decreases.
   if (best.method !== 0 && best.packed.length > 64) {
     const residual = best.method === 1 ? src : forward(src, best.method);
-    for (const method2 of [2, 3, 4]) {
+    for (const method2 of [2, 3, 4, 5]) {
       if (method2 === best.method) continue;
       const residual2 = forward(residual, method2);
       const lz2 = lzCompress(residual2, effort);
@@ -388,7 +409,7 @@ export function decompressBytes(packed: Uint8Array, size: number, method: number
     if (body.length !== size) throw new Error("Stored ResZ block has the wrong length.");
     return body;
   }
-  if (seat < 1 || seat > 4) throw new Error("Unknown ResZ method.");
+  if (seat < 1 || seat > 5) throw new Error("Unknown ResZ method.");
 
   let recovered: Uint8Array;
   if (hasStage2) {

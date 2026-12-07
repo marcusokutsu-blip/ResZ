@@ -62,3 +62,10 @@ for each byte b:
 ## Send framing
 
 A live handoff is not part of the file format. The pack is split into 6,000-byte chunks, base64-encoded, and sent on a peer channel as `meta`, `chunk`, and `done`. The receiver assembles the bytes and runs `openPack`. A missing chunk is an error. The room code is six characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`.
+
+## Residual-of-residual and format-aware (2026-12-07)
+
+- Method low bits: 0 stored, 1 direct, 2 step, 3 lane, 4 split, 5 lag2.
+- Bit 6 (0x40) set means residual-of-residual: first byte of (inflated) body is method2, remainder is the second residual seat.
+- Bit 7 remains entropy (raw deflate).
+- Format-aware path (used by K-Dropz token interface) stores kind + header + original payload size before the residual pack so the dual inverse can reverse the header accounting.
