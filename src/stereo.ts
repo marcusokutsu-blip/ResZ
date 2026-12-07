@@ -19,6 +19,25 @@ export type StereoBase = {
 };
 
 /** Derive center as mid of left and right (reversible for integer samples). */
+
+/** Quantize center as front-end residual (stored, not derived). */
+export function quantizeCenter(left: Uint8Array, right: Uint8Array, bits: number = 8): Uint8Array {
+  const n = Math.min(left.length, right.length);
+  const c = new Uint8Array(n);
+  const lv = new DataView(left.buffer, left.byteOffset, left.byteLength);
+  const rv = new DataView(right.buffer, right.byteOffset, right.byteLength);
+  const cv = new DataView(c.buffer);
+  const shift = 16 - bits;
+  for (let i = 0; i < n / 2; i++) {
+    const l = lv.getInt16(i * 2, true);
+    const r = rv.getInt16(i * 2, true);
+    const m = (l + r) >> 1;
+    const q = m >> shift;
+    cv.setInt16(i * 2, q << shift, true);
+  }
+  return c;
+}
+
 export function mid(left: Uint8Array, right: Uint8Array): Uint8Array {
   const n = Math.min(left.length, right.length);
   const c = new Uint8Array(n);
@@ -60,10 +79,10 @@ export function compressStereo(
   extras: Uint8Array[] = [],
   effort: Effort = "tight",
 ): Uint8Array {
-  const center = mid(left, right);
+  const center = quantizeCenter(left, right, 8); // quantized front-end, stored
   const packs: Uint8Array[] = [];
-  // Store only L and R; center is derived on restore.
-  for (const ch of [left, right]) {
+  // Store L, R, and quantized center as front-end residuals.
+  for (const ch of [left, right, center]) {
     const c = compressBytes(ch, effort);
     const rec = new Uint8Array(5 + c.packed.length);
     rec[0] = c.method;
@@ -83,7 +102,7 @@ export function compressStereo(
   let total = 2;
   for (const p of packs) total += p.length;
   const out = new Uint8Array(total);
-  out[0] = 2; // L and R stored; C derived
+  out[0] = 3; // L, R, and quantized C stored
   out[1] = extras.length;
   let p = 2;
   for (const pack of packs) {
