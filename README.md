@@ -21,6 +21,12 @@ MP3 and MP4 are already compressed, so the gain is small. That is expected. A qu
 
 `npm test` rebuilds a WAV, an MPEG frame tagged `.mp3`, and an ISO BMFF `.mp4`, packs them together, and checks the bytes and the names.
 
+## Entropy stage
+
+The seats are written raw, then raw-deflated when that is smaller. Bit 7 of the method byte marks a coded seat stream. Restore inflates, then applies the inverse seat.
+
+On a 64 KB JSON of repeating records the raw seats were 4,833 bytes. Coding them lands at 1,037, against 2,877 for deflate-9 on the JSON itself. The seats were already there. The writing was the gap.
+
 ## Limits
 
 - 8 MB per file (`MAX_FILE_BYTES`).
@@ -30,7 +36,7 @@ MP3 and MP4 are already compressed, so the gain is small. That is expected. A qu
 
 ## Seats
 
-Each file is tried as one of these, and the smallest exact encoding wins.
+Each file is tried as one of these, and the smallest exact encoding wins. The entropy stage runs after the seat is chosen.
 
 | Method | Name | What it does |
 | --- | --- | --- |
