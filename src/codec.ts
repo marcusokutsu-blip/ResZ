@@ -6,6 +6,11 @@
  * Whatever does not seat is booked as literals. The inverse restores
  * every byte. Already-tight input is stored as-is. The seat stream is
  * raw-deflated when that is smaller.
+ *
+ * Dual-inverse residual-of-residual: after the first seat + match,
+ * the residual stream may be residualized again. The second stage is
+ * kept only when the packed size strictly decreases. Restore applies
+ * the inverses in reverse order.
  */
 
 import { deflateRawSync, inflateRawSync } from "node:zlib";
@@ -22,17 +27,20 @@ export type Compressed = {
   seated: number;
   /** Source bytes booked as literals. */
   booked: number;
+  /** Second-stage method if residual-of-residual was used (0 = none). */
+  method2?: number;
 };
 
 const HASH_BITS = 16;
 const HASH_SIZE = 1 << HASH_BITS;
 const MAX_LEN = 65539;
 const ENTROPY = 0x80;
+const STAGE2 = 0x40; // bit 6 marks residual-of-residual
 
 const METHOD_NAME: MethodName[] = ["stored", "direct", "step", "lane", "split"];
 
 export function methodName(method: number): MethodName {
-  return METHOD_NAME[method & 0x7f] ?? "stored";
+  return METHOD_NAME[method & 0x3f] ?? "stored";
 }
 
 class Writer {
@@ -326,7 +334,9 @@ export function compressBytes(src: Uint8Array, effort: Effort = "flash"): Compre
     seated: 0,
     booked: src.length,
   };
-  for (const method of methodsFor(src, effort)) {
+
+  const candidates = methodsFor(src, effort);
+  for (const method of candidates) {
     const residual = method === 1 ? src : forward(src, method);
     const lz = lzCompress(residual, effort);
     if (lz.packed.length < best.packed.length) {
@@ -339,6 +349,31 @@ export function compressBytes(src: Uint8Array, effort: Effort = "flash"): Compre
       };
     }
   }
+
+  // Dual-inverse residual-of-residual: try a second residual on the residual stream.
+  // Kept only when the packed size strictly decreases.
+  if (best.method !== 0 && best.packed.length > 64) {
+    const residual = best.method === 1 ? src : forward(src, best.method);
+    for (const method2 of [2, 3, 4]) {
+      if (method2 === best.method) continue;
+      const residual2 = forward(residual, method2);
+      const lz2 = lzCompress(residual2, effort);
+      if (lz2.packed.length < best.packed.length) {
+        const prefixed = new Uint8Array(1 + lz2.packed.length);
+        prefixed[0] = method2;
+        prefixed.set(lz2.packed, 1);
+        best = {
+          method: best.method | STAGE2,
+          methodName: methodName(best.method),
+          packed: prefixed,
+          seated: lz2.seated,
+          booked: lz2.booked,
+          method2,
+        };
+      }
+    }
+  }
+
   const coded = codeSeats(best.packed);
   if (coded) best = { ...best, method: best.method | ENTROPY, packed: coded };
   return best;
@@ -346,13 +381,26 @@ export function compressBytes(src: Uint8Array, effort: Effort = "flash"): Compre
 
 export function decompressBytes(packed: Uint8Array, size: number, method: number): Uint8Array {
   const body = method & ENTROPY ? inflateRawSync(packed) : packed;
-  const seat = method & 0x7f;
+  const hasStage2 = (method & STAGE2) !== 0;
+  const seat = method & 0x3f;
+
   if (seat === 0) {
     if (body.length !== size) throw new Error("Stored ResZ block has the wrong length.");
     return body;
   }
   if (seat < 1 || seat > 4) throw new Error("Unknown ResZ method.");
-  return back(lzExpand(body, size), seat);
+
+  let recovered: Uint8Array;
+  if (hasStage2) {
+    if (body.length < 1) throw new Error("ResZ stage2 truncated.");
+    const method2 = body[0]!;
+    const rest = body.subarray(1);
+    recovered = lzExpand(rest, size);
+    recovered = back(recovered, method2);
+  } else {
+    recovered = lzExpand(body, size);
+  }
+  return back(recovered, seat);
 }
 
 export function fnv32(data: Uint8Array): number {
