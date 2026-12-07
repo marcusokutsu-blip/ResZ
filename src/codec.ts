@@ -1,0 +1,350 @@
+/**
+ * ResZ seat codec. Lossless.
+ *
+ * Each byte is seated against a partner (the previous byte, four back,
+ * or the split of a 4-vector). Repeated seats become short copy codes.
+ * Whatever does not seat is booked as literals. The inverse restores
+ * every byte. Already-tight input is stored as-is.
+ */
+
+export type Effort = "flash" | "tight";
+
+export type MethodName = "stored" | "direct" | "step" | "lane" | "split";
+
+export type Compressed = {
+  method: number;
+  methodName: MethodName;
+  packed: Uint8Array;
+  /** Source bytes covered by a copy seat. */
+  seated: number;
+  /** Source bytes booked as literals. */
+  booked: number;
+};
+
+const HASH_BITS = 16;
+const HASH_SIZE = 1 << HASH_BITS;
+const MAX_LEN = 65539;
+
+const METHOD_NAME: MethodName[] = ["stored", "direct", "step", "lane", "split"];
+
+export function methodName(method: number): MethodName {
+  return METHOD_NAME[method] ?? "stored";
+}
+
+class Writer {
+  private buf: Uint8Array;
+  private n = 0;
+
+  constructor(hint: number) {
+    this.buf = new Uint8Array(Math.max(64, hint));
+  }
+
+  private need(extra: number) {
+    if (this.n + extra <= this.buf.length) return;
+    let cap = this.buf.length;
+    while (cap < this.n + extra) cap *= 2;
+    const next = new Uint8Array(cap);
+    next.set(this.buf.subarray(0, this.n));
+    this.buf = next;
+  }
+
+  u8(v: number) {
+    this.need(1);
+    this.buf[this.n++] = v & 255;
+  }
+
+  u16(v: number) {
+    this.need(2);
+    this.buf[this.n++] = v & 255;
+    this.buf[this.n++] = (v >>> 8) & 255;
+  }
+
+  bytes(src: Uint8Array, off: number, len: number) {
+    this.need(len);
+    this.buf.set(src.subarray(off, off + len), this.n);
+    this.n += len;
+  }
+
+  finish(): Uint8Array {
+    return this.buf.slice(0, this.n);
+  }
+}
+
+function hashAt(src: Uint8Array, i: number): number {
+  return (src[i]! * 257 + src[i + 1]! * 8191 + src[i + 2]!) & (HASH_SIZE - 1);
+}
+
+function lzCompress(
+  src: Uint8Array,
+  effort: Effort,
+): { packed: Uint8Array; seated: number; booked: number } {
+  const n = src.length;
+  if (n === 0) return { packed: new Uint8Array(0), seated: 0, booked: 0 };
+
+  const head = new Int32Array(HASH_SIZE);
+  head.fill(-1);
+  const chain = effort === "tight" ? new Int32Array(n).fill(-1) : null;
+  const depth = effort === "tight" ? 16 : 1;
+  const w = new Writer(n + (n >> 7) + 32);
+
+  let pos = 0;
+  let litStart = 0;
+  let seated = 0;
+  let booked = 0;
+
+  const insert = (i: number): number => {
+    if (i + 3 >= n) return -1;
+    const h = hashAt(src, i);
+    const prev = head[h]!;
+    head[h] = i;
+    if (chain) chain[i] = prev;
+    return prev;
+  };
+
+  const flush = (from: number, to: number) => {
+    let off = from;
+    while (off < to) {
+      const len = Math.min(128, to - off);
+      w.u8(len - 1);
+      w.bytes(src, off, len);
+      off += len;
+    }
+    booked += to - from;
+  };
+
+  while (pos < n) {
+    let bestLen = 0;
+    let bestOff = 0;
+    if (pos + MIN_MATCH_ROOM <= n) {
+      let cand = insert(pos);
+      let guard = depth;
+      const maxLen = Math.min(MAX_LEN, n - pos);
+      while (cand >= 0 && guard-- > 0) {
+        const off = pos - cand;
+        if (off <= 0 || off > 65535) break;
+        let len = 0;
+        while (len < maxLen && src[cand + len] === src[pos + len]) len++;
+        if (len > bestLen) {
+          bestLen = len;
+          bestOff = off;
+          if (bestLen === maxLen || (effort === "flash" && bestLen >= 64)) break;
+        }
+        if (!chain) break;
+        cand = chain[cand]!;
+      }
+    }
+
+    if (bestLen >= 4) {
+      if (pos > litStart) flush(litStart, pos);
+      const extra = bestLen - 4;
+      if (extra < 127) w.u8(0x80 | extra);
+      else {
+        w.u8(0x80 | 127);
+        w.u16(extra - 127);
+      }
+      w.u16(bestOff);
+      seated += bestLen;
+      if (effort === "tight") {
+        const end = pos + bestLen;
+        for (let k = pos + 1; k < end; k++) insert(k);
+      }
+      pos += bestLen;
+      litStart = pos;
+    } else {
+      pos++;
+      if (pos - litStart === 128) {
+        flush(litStart, pos);
+        litStart = pos;
+      }
+    }
+  }
+  if (pos > litStart) flush(litStart, pos);
+  return { packed: w.finish(), seated, booked };
+}
+
+const MIN_MATCH_ROOM = 4;
+
+export function lzExpand(packed: Uint8Array, size: number): Uint8Array {
+  const out = new Uint8Array(size);
+  let o = 0;
+  let i = 0;
+  while (o < size) {
+    if (i >= packed.length) throw new Error("ResZ pack is truncated.");
+    const op = packed[i++]!;
+    if (op < 0x80) {
+      const len = op + 1;
+      if (o + len > size || i + len > packed.length) throw new Error("ResZ literal is out of range.");
+      out.set(packed.subarray(i, i + len), o);
+      i += len;
+      o += len;
+    } else {
+      let len = (op & 0x7f) + 4;
+      if ((op & 0x7f) === 127) {
+        if (i + 2 > packed.length) throw new Error("ResZ pack is truncated.");
+        len += packed[i]! | (packed[i + 1]! << 8);
+        i += 2;
+      }
+      if (i + 2 > packed.length) throw new Error("ResZ pack is truncated.");
+      const off = packed[i]! | (packed[i + 1]! << 8);
+      i += 2;
+      if (off === 0 || off > o || o + len > size) throw new Error("ResZ match is out of range.");
+      for (let k = 0; k < len; k++) out[o + k] = out[o - off + k]!;
+      o += len;
+    }
+  }
+  if (i !== packed.length) throw new Error("ResZ pack has trailing bytes.");
+  return out;
+}
+
+function stepForward(src: Uint8Array): Uint8Array {
+  const o = new Uint8Array(src.length);
+  if (src.length === 0) return o;
+  o[0] = src[0]!;
+  for (let i = 1; i < src.length; i++) o[i] = (src[i]! - src[i - 1]!) & 255;
+  return o;
+}
+
+function stepBack(src: Uint8Array): Uint8Array {
+  const o = new Uint8Array(src.length);
+  if (src.length === 0) return o;
+  o[0] = src[0]!;
+  for (let i = 1; i < src.length; i++) o[i] = (o[i - 1]! + src[i]!) & 255;
+  return o;
+}
+
+function laneForward(src: Uint8Array): Uint8Array {
+  const o = new Uint8Array(src.length);
+  for (let i = 0; i < src.length; i++) {
+    o[i] = i < 4 ? src[i]! : (src[i]! - src[i - 4]!) & 255;
+  }
+  return o;
+}
+
+function laneBack(src: Uint8Array): Uint8Array {
+  const o = new Uint8Array(src.length);
+  for (let i = 0; i < src.length; i++) {
+    o[i] = i < 4 ? src[i]! : (src[i]! + o[i - 4]!) & 255;
+  }
+  return o;
+}
+
+/** 4-vector split: value, pair gap, and the two intra-pair gaps. Reversible mod 256. */
+function splitForward(src: Uint8Array): Uint8Array {
+  const o = new Uint8Array(src.length);
+  let i = 0;
+  const n = src.length - (src.length % 4);
+  for (; i < n; i += 4) {
+    const a = src[i]!;
+    const b = src[i + 1]!;
+    const c = src[i + 2]!;
+    const d = src[i + 3]!;
+    o[i] = a;
+    o[i + 1] = (c - a) & 255;
+    o[i + 2] = (b - a) & 255;
+    o[i + 3] = (d - c) & 255;
+  }
+  for (; i < src.length; i++) o[i] = src[i]!;
+  return o;
+}
+
+function splitBack(src: Uint8Array): Uint8Array {
+  const o = new Uint8Array(src.length);
+  let i = 0;
+  const n = src.length - (src.length % 4);
+  for (; i < n; i += 4) {
+    const a = src[i]!;
+    const c = (a + src[i + 1]!) & 255;
+    const b = (a + src[i + 2]!) & 255;
+    const d = (c + src[i + 3]!) & 255;
+    o[i] = a;
+    o[i + 1] = b;
+    o[i + 2] = c;
+    o[i + 3] = d;
+  }
+  for (; i < src.length; i++) o[i] = src[i]!;
+  return o;
+}
+
+function forward(src: Uint8Array, method: number): Uint8Array {
+  if (method === 2) return stepForward(src);
+  if (method === 3) return laneForward(src);
+  if (method === 4) return splitForward(src);
+  return src;
+}
+
+function back(src: Uint8Array, method: number): Uint8Array {
+  if (method === 2) return stepBack(src);
+  if (method === 3) return laneBack(src);
+  if (method === 4) return splitBack(src);
+  return src;
+}
+
+function spread(src: Uint8Array): number {
+  const n = Math.min(src.length, 4096);
+  if (n === 0) return 0;
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    const v = src[i]!;
+    sum += v < 128 ? v : 256 - v;
+  }
+  return sum / n;
+}
+
+/** Flash packs the raw seat plus the one residual that actually gets smaller. Tight tries every seat. */
+function methodsFor(src: Uint8Array, effort: Effort): number[] {
+  if (effort === "tight" || src.length < 64) return [1, 2, 3, 4];
+  const base = spread(src);
+  let best = 1;
+  let bestSpread = base;
+  const sample = src.subarray(0, Math.min(src.length, 8192));
+  for (const method of [2, 3, 4]) {
+    const score = spread(forward(sample, method));
+    if (score < bestSpread * 0.85) {
+      bestSpread = score;
+      best = method;
+    }
+  }
+  return best === 1 ? [1] : [1, best];
+}
+
+export function compressBytes(src: Uint8Array, effort: Effort = "flash"): Compressed {
+  let best: Compressed = {
+    method: 0,
+    methodName: "stored",
+    packed: src,
+    seated: 0,
+    booked: src.length,
+  };
+  for (const method of methodsFor(src, effort)) {
+    const residual = method === 1 ? src : forward(src, method);
+    const lz = lzCompress(residual, effort);
+    if (lz.packed.length < best.packed.length) {
+      best = {
+        method,
+        methodName: methodName(method),
+        packed: lz.packed,
+        seated: lz.seated,
+        booked: lz.booked,
+      };
+    }
+  }
+  return best;
+}
+
+export function decompressBytes(packed: Uint8Array, size: number, method: number): Uint8Array {
+  if (method === 0) {
+    if (packed.length !== size) throw new Error("Stored ResZ block has the wrong length.");
+    return packed;
+  }
+  if (method < 1 || method > 4) throw new Error("Unknown ResZ method.");
+  return back(lzExpand(packed, size), method);
+}
+
+export function fnv32(data: Uint8Array): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < data.length; i++) {
+    h ^= data[i]!;
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
