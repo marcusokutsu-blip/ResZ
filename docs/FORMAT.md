@@ -21,11 +21,13 @@ Then that many file records, with no padding between them. The pack ends on the 
 | name | N | UTF-8 base name. |
 | original size | 4 | `uint32`. At most 8,000,000. |
 | checksum | 4 | FNV-1a of the original bytes. |
-| method | 1 | `0` stored, `1` direct, `2` step, `3` lane, `4` split. |
+| method | 1 | Seat in the low 7 bits. Bit 7 set means the packed bytes are raw-deflated. |
 | packed length | 4 | `uint32`. |
-| packed bytes | M | The seat, or the original bytes when method is `0`. |
+| packed bytes | M | The seat, raw-deflated when bit 7 is set, or the original bytes when the seat is `0`. |
 
-Restore checks the checksum after the inverse seat. A mismatch throws. The reader also checks that the cursor lands on the end of the buffer.
+Restore inflates first when bit 7 is set, then applies the inverse seat, then checks the checksum. A mismatch throws. The reader also checks that the cursor lands on the end of the buffer.
+
+The entropy stage is raw deflate (no zlib header). It is kept only when it is smaller than the raw seat. Short or already-tight seats are stored without it.
 
 ## Residuals
 
