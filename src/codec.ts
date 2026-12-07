@@ -4,8 +4,11 @@
  * Each byte is seated against a partner (the previous byte, four back,
  * or the split of a 4-vector). Repeated seats become short copy codes.
  * Whatever does not seat is booked as literals. The inverse restores
- * every byte. Already-tight input is stored as-is.
+ * every byte. Already-tight input is stored as-is. The seat stream is
+ * raw-deflated when that is smaller.
  */
+
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 
 export type Effort = "flash" | "tight";
 
@@ -24,11 +27,12 @@ export type Compressed = {
 const HASH_BITS = 16;
 const HASH_SIZE = 1 << HASH_BITS;
 const MAX_LEN = 65539;
+const ENTROPY = 0x80;
 
 const METHOD_NAME: MethodName[] = ["stored", "direct", "step", "lane", "split"];
 
 export function methodName(method: number): MethodName {
-  return METHOD_NAME[method] ?? "stored";
+  return METHOD_NAME[method & 0x7f] ?? "stored";
 }
 
 class Writer {
@@ -307,6 +311,13 @@ function methodsFor(src: Uint8Array, effort: Effort): number[] {
   return best === 1 ? [1] : [1, best];
 }
 
+/** Code the seat stream. Raw deflate, only kept when it is smaller. */
+function codeSeats(seats: Uint8Array): Uint8Array | null {
+  if (seats.length < 32) return null;
+  const coded = deflateRawSync(seats, { level: 9 });
+  return coded.length < seats.length ? coded : null;
+}
+
 export function compressBytes(src: Uint8Array, effort: Effort = "flash"): Compressed {
   let best: Compressed = {
     method: 0,
@@ -328,16 +339,20 @@ export function compressBytes(src: Uint8Array, effort: Effort = "flash"): Compre
       };
     }
   }
+  const coded = codeSeats(best.packed);
+  if (coded) best = { ...best, method: best.method | ENTROPY, packed: coded };
   return best;
 }
 
 export function decompressBytes(packed: Uint8Array, size: number, method: number): Uint8Array {
-  if (method === 0) {
-    if (packed.length !== size) throw new Error("Stored ResZ block has the wrong length.");
-    return packed;
+  const body = method & ENTROPY ? inflateRawSync(packed) : packed;
+  const seat = method & 0x7f;
+  if (seat === 0) {
+    if (body.length !== size) throw new Error("Stored ResZ block has the wrong length.");
+    return body;
   }
-  if (method < 1 || method > 4) throw new Error("Unknown ResZ method.");
-  return back(lzExpand(packed, size), method);
+  if (seat < 1 || seat > 4) throw new Error("Unknown ResZ method.");
+  return back(lzExpand(body, size), seat);
 }
 
 export function fnv32(data: Uint8Array): number {
