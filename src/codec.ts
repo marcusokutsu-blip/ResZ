@@ -17,7 +17,7 @@ import { deflateRawSync, inflateRawSync } from "node:zlib";
 
 export type Effort = "flash" | "tight";
 
-export type MethodName = "stored" | "direct" | "step" | "lane" | "split" | "lag2" | "lag8";
+export type MethodName = "stored" | "direct" | "step" | "lane" | "split" | "lag2" | "lag8" | "lpc";
 
 export type Compressed = {
   method: number;
@@ -37,7 +37,7 @@ const MAX_LEN = 65539;
 const ENTROPY = 0x80;
 const STAGE2 = 0x40; // bit 6 marks residual-of-residual
 
-const METHOD_NAME: MethodName[] = ["stored", "direct", "step", "lane", "split", "lag2", "lag8"];
+const METHOD_NAME: MethodName[] = ["stored", "direct", "step", "lane", "split", "lag2", "lag8", "lpc"];
 
 export function methodName(method: number): MethodName {
   return METHOD_NAME[method & 0x3f] ?? "stored";
@@ -313,12 +313,37 @@ function lag8Back(src: Uint8Array): Uint8Array {
   return o;
 }
 
+
+function lpcForward(src: Uint8Array): Uint8Array {
+  const o = new Uint8Array(src.length);
+  const coeffs = [154, 51, 26, 13]; // fixed approx 0.6,0.2,0.1,0.05 * 256
+  for (let i = 0; i < src.length; i++) {
+    if (i < 4) { o[i] = src[i]!; continue; }
+    let pred = 0;
+    for (let k = 0; k < 4; k++) pred += (coeffs[k]! * src[i - 1 - k]!) >> 8;
+    o[i] = (src[i]! - pred) & 255;
+  }
+  return o;
+}
+function lpcBack(src: Uint8Array): Uint8Array {
+  const o = new Uint8Array(src.length);
+  const coeffs = [154, 51, 26, 13];
+  for (let i = 0; i < src.length; i++) {
+    if (i < 4) { o[i] = src[i]!; continue; }
+    let pred = 0;
+    for (let k = 0; k < 4; k++) pred += (coeffs[k]! * o[i - 1 - k]!) >> 8;
+    o[i] = (src[i]! + pred) & 255;
+  }
+  return o;
+}
+
 function forward(src: Uint8Array, method: number): Uint8Array {
   if (method === 2) return stepForward(src);
   if (method === 3) return laneForward(src);
   if (method === 4) return splitForward(src);
   if (method === 5) return lag2Forward(src);
   if (method === 6) return lag8Forward(src);
+  if (method === 7) return lpcForward(src);
   return src;
 }
 
@@ -328,6 +353,7 @@ function back(src: Uint8Array, method: number): Uint8Array {
   if (method === 4) return splitBack(src);
   if (method === 5) return lag2Back(src);
   if (method === 6) return lag8Back(src);
+  if (method === 7) return lpcBack(src);
   return src;
 }
 
@@ -349,7 +375,7 @@ function methodsFor(src: Uint8Array, effort: Effort): number[] {
   let best = 1;
   let bestSpread = base;
   const sample = src.subarray(0, Math.min(src.length, 8192));
-  for (const method of [2, 3, 4, 5, 6]) {
+  for (const method of [2, 3, 4, 5, 6, 7]) {
     const score = spread(forward(sample, method));
     if (score < bestSpread * 0.85) {
       bestSpread = score;
@@ -362,8 +388,10 @@ function methodsFor(src: Uint8Array, effort: Effort): number[] {
 /** Code the seat stream. Raw deflate, only kept when it is smaller. */
 function codeSeats(seats: Uint8Array): Uint8Array | null {
   if (seats.length < 32) return null;
-  const coded = deflateRawSync(seats, { level: 9 });
-  return coded.length < seats.length ? coded : null;
+  const coded9 = deflateRawSync(seats, { level: 9 });
+  const coded6 = deflateRawSync(seats, { level: 6 });
+  const best = coded9.length < coded6.length ? coded9 : coded6;
+  return best.length < seats.length ? best : null;
 }
 
 export function compressBytes(src: Uint8Array, effort: Effort = "flash"): Compressed {
@@ -449,13 +477,13 @@ export function compressBytes(src: Uint8Array, effort: Effort = "flash"): Compre
 export function decompressBytes(packed: Uint8Array, size: number, method: number): Uint8Array {
   const body = method & ENTROPY ? inflateRawSync(packed) : packed;
   const hasStage2 = (method & STAGE2) !== 0;
-  const seat = method & 0x3f;
+  const seat = method & 0x0f;
 
   if (seat === 0) {
     if (body.length !== size) throw new Error("Stored ResZ block has the wrong length.");
     return body;
   }
-  if (seat < 1 || seat > 5) throw new Error("Unknown ResZ method.");
+  if (seat < 1 || seat > 7) throw new Error("Unknown ResZ method.");
 
   let recovered: Uint8Array;
   const hasStage3 = (method & 0x20) !== 0;
