@@ -6,8 +6,8 @@
  * The transform is inverted on restore so original bytes are recovered.
  *
  * This is the format-aware path required for interweaving into K-Dropz.
- * Full Huffman re-code for MP3 is a later stage; the present path is
- * residual-on-payload after fixed-header accounting.
+ * Full Huffman re-code for MP3 is a later stage; the present path residualizes
+ * the payload after fixed-header accounting and is size-gated by the caller.
  */
 
 export type FormatKind = "raw" | "mp3" | "mp4";
@@ -24,13 +24,13 @@ export function detectFormat(data: Uint8Array): FormatKind {
 /** Reversible header-strip for residual-friendly payload. */
 export function formatForward(data: Uint8Array): { kind: FormatKind; payload: Uint8Array; header: Uint8Array } {
   const kind = detectFormat(data);
-  if (kind === "mp3" && data.length > 4) {
-    // Keep first 4 bytes (sync + header) as header; residual the rest.
-    return { kind, payload: data.subarray(4), header: data.subarray(0, 4) };
+  if (kind === "mp3" && data.length > 8) {
+    // Keep sync + first header frame region; residual the body.
+    return { kind, payload: data.subarray(8), header: data.subarray(0, 8) };
   }
-  if (kind === "mp4" && data.length > 16) {
-    // Keep box header region; residual the body.
-    return { kind, payload: data.subarray(16), header: data.subarray(0, 16) };
+  if (kind === "mp4" && data.length > 24) {
+    // Keep more of the box header region; residual the body.
+    return { kind, payload: data.subarray(24), header: data.subarray(0, 24) };
   }
   return { kind: "raw", payload: data, header: new Uint8Array(0) };
 }

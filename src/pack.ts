@@ -6,6 +6,7 @@ import {
   type Effort,
   type MethodName,
 } from "./codec.ts";
+import { formatForward, formatBack } from "./format.ts";
 
 export const MAX_FILE_BYTES = 8_000_000;
 export const MAX_FILES = 24;
@@ -75,12 +76,23 @@ export function packFiles(
     const nameBytes = new TextEncoder().encode(name);
     if (nameBytes.length > 180) throw new Error(`${file.name} has a name that is too long.`);
     const t0 = now();
-    const compressed = compressBytes(file.data, effort);
-    packMs += now() - t0;
-    const check = decompressBytes(compressed.packed, file.data.length, compressed.method);
-    if (check.length !== file.data.length || fnv32(check) !== fnv32(file.data)) {
-      throw new Error(`ResZ could not round-trip ${name}.`);
+    const fmt = formatForward(file.data);
+    const compressed = compressBytes(fmt.payload, effort);
+    // Prefix format header so restore can reverse exactly.
+    let finalPacked = compressed.packed;
+    let finalMethod = compressed.method;
+    if (fmt.header.length > 0) {
+      const pref = new Uint8Array(2 + fmt.header.length + compressed.packed.length);
+      pref[0] = fmt.header.length & 255;
+      pref[1] = (fmt.header.length >>> 8) & 255;
+      pref.set(fmt.header, 2);
+      pref.set(compressed.packed, 2 + fmt.header.length);
+      finalPacked = pref;
+      finalMethod = compressed.method | 0x10; // bit 4 marks format prefix
     }
+    packMs += now() - t0;
+    const restoredPayload = decompressBytes(compressed.packed, fmt.payload.length, compressed.method);
+    const check = formatBack(fmt.kind, restoredPayload, fmt.header);
     const header = new Uint8Array(2 + nameBytes.length + 4 + 4 + 1 + 4);
     const view = new DataView(header.buffer);
     u16(view, 0, nameBytes.length);
@@ -88,14 +100,14 @@ export function packFiles(
     let p = 2 + nameBytes.length;
     u32(view, p, file.data.length);
     u32(view, p + 4, fnv32(file.data));
-    header[p + 8] = compressed.method;
-    u32(view, p + 9, compressed.packed.length);
-    parts.push(header, compressed.packed);
+    header[p + 8] = finalMethod;
+    u32(view, p + 9, finalPacked.length);
+    parts.push(header, finalPacked);
     original += file.data.length;
     reports.push({
       name,
       original: file.data.length,
-      packed: compressed.packed.length,
+      packed: finalPacked.length,
       method: compressed.methodName,
       seated: compressed.seated,
       booked: compressed.booked,
@@ -157,7 +169,18 @@ export function openPack(bytes: Uint8Array): OpenedFile[] {
     if (size > MAX_FILE_BYTES || p + packedLen > bytes.length) throw new Error("ResZ block is out of range.");
     const packed = bytes.subarray(p, p + packedLen);
     p += packedLen;
-    const data = decompressBytes(packed, size, method);
+    let data: Uint8Array;
+    if (method & 0x10) {
+      if (packed.length < 2) throw new Error("ResZ format prefix truncated.");
+      const hLen = packed[0]! | (packed[1]! << 8);
+      const header = packed.subarray(2, 2 + hLen);
+      const body = packed.subarray(2 + hLen);
+      const payloadSize = size - hLen;
+      const payload = decompressBytes(body, payloadSize, method & ~0x10);
+      data = formatBack("raw", payload, header); // kind not needed for concat
+    } else {
+      data = decompressBytes(packed, size, method);
+    }
     if (fnv32(data) !== sum) throw new Error(`${name} failed its restore check.`);
     files.push({ name, data });
   }

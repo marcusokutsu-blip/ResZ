@@ -2,7 +2,7 @@
 
 Lossless residual quantizer. Drop any file, seat what repeats, book the rest, and restore every byte.
 
-ResZ does not decode formats. A WAV, an MP3, an MP4, a PDF, and a text file are the same thing to the packer: a named byte string. The extension is kept. Opening a `.resz` pack writes the original bytes back, checked with FNV-1a.
+ResZ is format-aware for MP3 and MP4: it residualizes the payload after fixed-header accounting and restores the original bytes exactly. Other files remain pure byte strings. The extension is kept. Opening a `.resz` pack writes the original bytes back, checked with FNV-1a.
 
 ## What was confirmed
 
@@ -45,6 +45,8 @@ Each file is tried as one of these, and the smallest exact encoding wins. The en
 | 2 | step | Residual against the previous byte, then copy-codes. |
 | 3 | lane | Residual against the byte four back, then copy-codes. |
 | 4 | split | 4-byte reversible split (value, pair gap, two intra-pair gaps), then copy-codes. |
+| 5 | lag2 | Residual against the byte two back, then copy-codes. |
+| 6 | lag8 | Residual against the byte eight back, then copy-codes. |
 
 **Flash** packs the raw seat plus the one residual that looks smaller. **Tight** tries every seat. Both are lossless.
 

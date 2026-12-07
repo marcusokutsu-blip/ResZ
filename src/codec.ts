@@ -17,7 +17,7 @@ import { deflateRawSync, inflateRawSync } from "node:zlib";
 
 export type Effort = "flash" | "tight";
 
-export type MethodName = "stored" | "direct" | "step" | "lane" | "split" | "lag2";
+export type MethodName = "stored" | "direct" | "step" | "lane" | "split" | "lag2" | "lag8";
 
 export type Compressed = {
   method: number;
@@ -37,7 +37,7 @@ const MAX_LEN = 65539;
 const ENTROPY = 0x80;
 const STAGE2 = 0x40; // bit 6 marks residual-of-residual
 
-const METHOD_NAME: MethodName[] = ["stored", "direct", "step", "lane", "split", "lag2"];
+const METHOD_NAME: MethodName[] = ["stored", "direct", "step", "lane", "split", "lag2", "lag8"];
 
 export function methodName(method: number): MethodName {
   return METHOD_NAME[method & 0x3f] ?? "stored";
@@ -296,11 +296,29 @@ function lag2Back(src: Uint8Array): Uint8Array {
   return o;
 }
 
+
+function lag8Forward(src: Uint8Array): Uint8Array {
+  const o = new Uint8Array(src.length);
+  for (let i = 0; i < src.length; i++) {
+    o[i] = i < 8 ? src[i]! : (src[i]! - src[i - 8]!) & 255;
+  }
+  return o;
+}
+
+function lag8Back(src: Uint8Array): Uint8Array {
+  const o = new Uint8Array(src.length);
+  for (let i = 0; i < src.length; i++) {
+    o[i] = i < 8 ? src[i]! : (src[i]! + o[i - 8]!) & 255;
+  }
+  return o;
+}
+
 function forward(src: Uint8Array, method: number): Uint8Array {
   if (method === 2) return stepForward(src);
   if (method === 3) return laneForward(src);
   if (method === 4) return splitForward(src);
   if (method === 5) return lag2Forward(src);
+  if (method === 6) return lag8Forward(src);
   return src;
 }
 
@@ -309,6 +327,7 @@ function back(src: Uint8Array, method: number): Uint8Array {
   if (method === 3) return laneBack(src);
   if (method === 4) return splitBack(src);
   if (method === 5) return lag2Back(src);
+  if (method === 6) return lag8Back(src);
   return src;
 }
 
@@ -330,7 +349,7 @@ function methodsFor(src: Uint8Array, effort: Effort): number[] {
   let best = 1;
   let bestSpread = base;
   const sample = src.subarray(0, Math.min(src.length, 8192));
-  for (const method of [2, 3, 4, 5]) {
+  for (const method of [2, 3, 4, 5, 6]) {
     const score = spread(forward(sample, method));
     if (score < bestSpread * 0.85) {
       bestSpread = score;
@@ -395,6 +414,33 @@ export function compressBytes(src: Uint8Array, effort: Effort = "flash"): Compre
     }
   }
 
+
+  // Third size-gated residual stage
+  if ((best.method & STAGE2) && best.packed.length > 128) {
+    const residual = best.method & 0x3f === 1 ? src : forward(src, best.method & 0x3f);
+    // reconstruct approx residual2 from current best for third try is complex;
+    // instead try one more residual on the current residual stream when size allows
+    for (const method3 of [2, 3, 5, 6]) {
+      if (method3 === (best.method & 0x3f)) continue;
+      const residual3 = forward(residual, method3);
+      const lz3 = lzCompress(residual3, effort);
+      if (lz3.packed.length + 2 < best.packed.length) {
+        const prefixed = new Uint8Array(2 + lz3.packed.length);
+        prefixed[0] = (best.method2 ?? 0) & 255;
+        prefixed[1] = method3;
+        prefixed.set(lz3.packed, 2);
+        best = {
+          method: best.method | 0x20, // bit 5 marks stage 3
+          methodName: methodName(best.method),
+          packed: prefixed,
+          seated: lz3.seated,
+          booked: lz3.booked,
+          method2: best.method2,
+        };
+        break;
+      }
+    }
+  }
   const coded = codeSeats(best.packed);
   if (coded) best = { ...best, method: best.method | ENTROPY, packed: coded };
   return best;
@@ -412,7 +458,16 @@ export function decompressBytes(packed: Uint8Array, size: number, method: number
   if (seat < 1 || seat > 5) throw new Error("Unknown ResZ method.");
 
   let recovered: Uint8Array;
-  if (hasStage2) {
+  const hasStage3 = (method & 0x20) !== 0;
+  if (hasStage3) {
+    if (body.length < 2) throw new Error("ResZ stage3 truncated.");
+    const method2 = body[0]!;
+    const method3 = body[1]!;
+    const rest = body.subarray(2);
+    recovered = lzExpand(rest, size);
+    recovered = back(recovered, method3);
+    recovered = back(recovered, method2);
+  } else if (hasStage2) {
     if (body.length < 1) throw new Error("ResZ stage2 truncated.");
     const method2 = body[0]!;
     const rest = body.subarray(1);
