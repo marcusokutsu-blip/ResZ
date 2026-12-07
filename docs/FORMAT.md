@@ -1,0 +1,62 @@
+# ResZ pack format
+
+Version 1. Little-endian. One pack is a byte string that starts with `RSZ1`.
+
+## Container
+
+| Offset | Size | Field |
+| --- | ---: | --- |
+| 0 | 4 | Magic `52 53 5A 31` (`RSZ1`) |
+| 4 | 1 | Version. Readers accept `1` only. |
+| 5 | 1 | Flags. Written as `0`. |
+| 6 | 2 | File count, `uint16`. |
+
+Then that many file records, with no padding between them. The pack ends on the last record. Trailing bytes are an error.
+
+## File record
+
+| Field | Size | Notes |
+| --- | ---: | --- |
+| name length | 2 | `uint16`. At most 180. |
+| name | N | UTF-8 base name. |
+| original size | 4 | `uint32`. At most 8,000,000. |
+| checksum | 4 | FNV-1a of the original bytes. |
+| method | 1 | `0` stored, `1` direct, `2` step, `3` lane, `4` split. |
+| packed length | 4 | `uint32`. |
+| packed bytes | M | The seat, or the original bytes when method is `0`. |
+
+Restore checks the checksum after the inverse seat. A mismatch throws. The reader also checks that the cursor lands on the end of the buffer.
+
+## Residuals
+
+All residuals are mod 256, so they are reversible.
+
+- **Step.** `r[0] = b[0]`, `r[i] = b[i] - b[i-1]`.
+- **Lane.** The first four bytes are copied. After that, `r[i] = b[i] - b[i-4]`.
+- **Split.** Each group of four bytes `(a, b, c, d)` becomes `(a, c-a, b-a, d-c)`. A tail shorter than four bytes is copied.
+
+The inverse adds those differences back.
+
+## Copy codes
+
+After the residual, repeated runs become matches. Literals are what did not seat.
+
+- Opcode `0x00`–`0x7F`: a literal run of length `opcode + 1` (1–128), followed by that many bytes.
+- Opcode `0x80`–`0xFE`: a match. Length is `(opcode & 0x7F) + 4` (4–130). Then a `uint16` offset, 1–65535, counting back from the current output.
+- Opcode `0xFF`: a long match. The next `uint16` is added to 131 to get the length (up to 65,666, and never past the declared size). Then the same `uint16` offset.
+
+Matches may overlap so a run of one repeated byte is a single copy. The decoder writes matches one byte at a time.
+
+## Checksum
+
+FNV-1a, 32-bit, offset basis `2166136261`, prime `16777619`:
+
+```text
+h = 2166136261
+for each byte b:
+  h = (h xor b) * 16777619   # 32-bit multiply
+```
+
+## Send framing
+
+A live handoff is not part of the file format. The pack is split into 6,000-byte chunks, base64-encoded, and sent on a peer channel as `meta`, `chunk`, and `done`. The receiver assembles the bytes and runs `openPack`. A missing chunk is an error. The room code is six characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`.

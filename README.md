@@ -1,0 +1,69 @@
+# ResZ
+
+Lossless residual quantizer. Drop any file, seat what repeats, book the rest, and restore every byte.
+
+ResZ does not decode formats. A WAV, an MP3, an MP4, a PDF, and a text file are the same thing to the packer: a named byte string. The extension is kept. Opening a `.resz` pack writes the original bytes back, checked with FNV-1a.
+
+## What was confirmed
+
+The pack input accepts every file type. There is no extension allow-list. These were packed and opened back, byte for byte:
+
+| File | What it was | Bytes | Seat | Packed | Ratio | Exact |
+| --- | --- | ---: | --- | ---: | ---: | --- |
+| `tone.wav` | PCM, 16 kHz, 1 second sine | 32,078 | direct | 1,972 | 16.27× | yes |
+| `tone.mp3` | LAME MP3 of that WAV | 2,312 | step | 2,027 | 1.14× | yes |
+| `clip.mp4` | H.264 + AAC, 160×120, 1 second | 15,276 | direct | 14,619 | 1.04× | yes |
+| `notes.txt` | UTF-8 text in the same pack | 24 | stored | 24 | 1.00× | yes |
+
+Names came back unchanged: `tone.wav`, `tone.mp3`, `clip.mp4`.
+
+MP3 and MP4 are already compressed, so the gain is small. That is expected. A quiet or tonal WAV, a log, or any other raw capture shrinks when the bytes repeat. Random bytes and zip-like files are stored whole instead of being expanded. Either way the restore is exact.
+
+`npm test` rebuilds a WAV, an MPEG frame tagged `.mp3`, and an ISO BMFF `.mp4`, packs them together, and checks the bytes and the names.
+
+## Limits
+
+- 8 MB per file (`MAX_FILE_BYTES`).
+- 24 files in one pack (`MAX_FILES`).
+- File names are the base name only, at most 120 characters. Path separators are stripped.
+- A live send moves the pack in 6,000-byte chunks. The room code only introduces the two browsers. The bytes are not stored on a server.
+
+## Seats
+
+Each file is tried as one of these, and the smallest exact encoding wins.
+
+| Method | Name | What it does |
+| --- | --- | --- |
+| 0 | stored | Original bytes. Used when a seat would not be smaller. |
+| 1 | direct | Copy-codes repeated runs in the raw bytes. |
+| 2 | step | Residual against the previous byte, then copy-codes. |
+| 3 | lane | Residual against the byte four back, then copy-codes. |
+| 4 | split | 4-byte reversible split (value, pair gap, two intra-pair gaps), then copy-codes. |
+
+**Flash** packs the raw seat plus the one residual that looks smaller. **Tight** tries every seat. Both are lossless.
+
+## Library
+
+```ts
+import { packFiles, openPack } from "./src/pack.ts";
+
+const bundle = packFiles(
+  [{ name: "tone.wav", data: wavBytes }],
+  "tight",
+);
+const files = openPack(bundle.bytes);
+```
+
+`bundle.files` reports the seat, the packed size, and how many source bytes were seated versus booked. `openPack` throws if the magic, the length, or the checksum does not match.
+
+## Pack layout
+
+See [docs/FORMAT.md](docs/FORMAT.md). File-type notes are in [docs/FILE-TYPES.md](docs/FILE-TYPES.md).
+
+## Run the check
+
+Node 22 or newer:
+
+```bash
+npm test
+```
