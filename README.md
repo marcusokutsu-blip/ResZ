@@ -87,7 +87,7 @@ Compression remains lossless. The residual stream is the compressor; dual invers
 
 ## Pre-release
 
-A book larger than one pack is cut on the working cap: 1 GiB per slice, 24 slices per pack. The slices are packed in order. Opening them in that order writes the original bytes back and checks the FNV-1a of the whole file. Anything past 1 GiB, up to whatever memory can hold, still goes through this slicer. The live send is still 6,000-byte chunks.
+A book that fits in 1 GiB is one file in one pack. `pages.tsv` is about 805 MB, so the pre-release of that book is one pack. A book past 1 GiB is sliced at 1 GiB by `packRelease`. Each slice is its own pack, because a pack holds 1 GiB of original bytes. Up to 24 smaller files can share a pack when they sum to that 1 GiB. Opening the packs in order writes the original bytes back and checks the FNV-1a of the whole file. The live send is still 6,000-byte chunks, so a larger pack is more chunks on the same channel.
 
 ```ts
 import { openRelease, packRelease } from "./src/prerelease.ts";

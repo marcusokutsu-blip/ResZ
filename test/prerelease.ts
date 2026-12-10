@@ -13,6 +13,10 @@ const opened = openRelease(release.packs.map((pack) => pack.bytes));
 assert.equal(opened.length, data.length);
 assert.equal(fnv32(opened), release.fnv);
 
+const budget = packRelease("pages.tsv", data, "tight", 800, 24, 2000);
+assert.ok(budget.packs.length > 1);
+assert.equal(fnv32(openRelease(budget.packs.map((pack) => pack.bytes))), fnv32(data));
+
 console.log(
   `resz prerelease ok: ${release.bytes} -> ${release.packed} in ${release.packs.length} packs`,
 );

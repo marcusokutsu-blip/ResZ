@@ -1,5 +1,5 @@
 import { fnv32, type Effort } from "./codec.ts";
-import { MAX_FILE_BYTES, MAX_FILES, openPack, packFiles } from "./pack.ts";
+import { MAX_FILE_BYTES, MAX_FILES, MAX_PACK_BYTES, openPack, packFiles } from "./pack.ts";
 
 export type ReleasePack = {
   name: string;
@@ -33,8 +33,9 @@ export function packRelease(
   effort: Effort = "tight",
   fileCap = MAX_FILE_BYTES,
   packCap = MAX_FILES,
+  packBytes = MAX_PACK_BYTES,
 ): Release {
-  if (fileCap < 1 || packCap < 1) throw new Error("ResZ release caps must be positive.");
+  if (fileCap < 1 || packCap < 1 || packBytes < 1) throw new Error("ResZ release caps must be positive.");
   const slices: { name: string; data: Uint8Array }[] = [];
   const stem = sourceName.split(/[/\\]/).pop() || "file";
   for (let offset = 0, index = 0; offset < data.length; offset += fileCap, index += 1) {
@@ -47,11 +48,21 @@ export function packRelease(
   if (slices.length === 0) slices.push({ name: `${stem}.00000`, data: new Uint8Array() });
   const packs: ReleasePack[] = [];
   let packed = 0;
-  for (let start = 0, packIndex = 0; start < slices.length; start += packCap, packIndex += 1) {
-    const bundle = packFiles(slices.slice(start, start + packCap), effort);
+  for (let start = 0, packIndex = 0; start < slices.length; packIndex += 1) {
+    let end = start;
+    let bytes = 0;
+    while (end < slices.length && end - start < packCap) {
+      const next = slices[end]!.data.length;
+      if (bytes > 0 && bytes + next > packBytes) break;
+      if (next > packBytes) throw new Error(`${slices[end]!.name} is over the pack cap.`);
+      bytes += next;
+      end += 1;
+    }
+    const bundle = packFiles(slices.slice(start, end), effort);
     const name = `${stem}.${String(packIndex).padStart(3, "0")}.resz`;
     packs.push({ name, bytes: bundle.bytes });
     packed += bundle.bytes.length;
+    start = end;
   }
   return {
     source: stem,
