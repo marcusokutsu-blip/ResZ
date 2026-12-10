@@ -84,3 +84,15 @@ npm test
 - K-Dropz residual-token interface (`src/kdropz.ts`): serialize token → format-aware residual compress → dual-inverse restore.
 
 Compression remains lossless. The residual stream is the compressor; dual inverse is recovery. Size gate refuses expansion.
+
+## Pre-release
+
+A book larger than one pack is cut on the existing caps: 8 MB per slice, 24 slices per pack. The slices are packed in order. Opening them in that order writes the original bytes back and checks the FNV-1a of the whole file. The live 8 MB send is unchanged.
+
+```ts
+import { openRelease, packRelease } from "./src/prerelease.ts";
+
+const release = packRelease("pages.tsv", bookBytes, "tight");
+const restored = openRelease(release.packs.map((pack) => pack.bytes));
+```
+
