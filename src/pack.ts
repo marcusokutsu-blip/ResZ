@@ -8,7 +8,8 @@ import {
 } from "./codec.ts";
 import { formatForward, formatBack } from "./format.ts";
 
-export const MAX_FILE_BYTES = 8_000_000;
+export const MAX_FILE_BYTES = 0x4000_0000;
+export const MAX_PACK_BYTES = MAX_FILE_BYTES;
 export const MAX_FILES = 24;
 
 const MAGIC = [0x52, 0x53, 0x5a, 0x31]; // RSZ1
@@ -63,15 +64,22 @@ export function packFiles(
   if (files.length === 0) throw new Error("Add a file first.");
   if (files.length > MAX_FILES) throw new Error(`ResZ packs up to ${MAX_FILES} files at a time.`);
 
+  let original = 0;
+  for (const file of files) {
+    if (file.data.length > MAX_FILE_BYTES) {
+      throw new Error(`${file.name} is over the ${MAX_FILE_BYTES >>> 20} MiB file limit.`);
+    }
+    original += file.data.length;
+    if (original > MAX_PACK_BYTES) {
+      throw new Error(`A ResZ pack holds up to ${MAX_PACK_BYTES >>> 20} MiB.`);
+    }
+  }
+
   const reports: PackReport[] = [];
   const parts: Uint8Array[] = [];
-  let original = 0;
   let packMs = 0;
 
   for (const file of files) {
-    if (file.data.length > MAX_FILE_BYTES) {
-      throw new Error(`${file.name} is over the ${MAX_FILE_BYTES / 1_000_000} MB limit.`);
-    }
     const name = safeName(file.name);
     const nameBytes = new TextEncoder().encode(name);
     if (nameBytes.length > 180) throw new Error(`${file.name} has a name that is too long.`);
@@ -103,7 +111,6 @@ export function packFiles(
     header[p + 8] = finalMethod;
     u32(view, p + 9, finalPacked.length);
     parts.push(header, finalPacked);
-    original += file.data.length;
     reports.push({
       name,
       original: file.data.length,
@@ -152,6 +159,7 @@ export function openPack(bytes: Uint8Array): OpenedFile[] {
 
   const files: OpenedFile[] = [];
   let p = 8;
+  let claimed = 0;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
   for (let n = 0; n < count; n++) {
@@ -166,7 +174,10 @@ export function openPack(bytes: Uint8Array): OpenedFile[] {
     const method = bytes[p + 8]!;
     const packedLen = view.getUint32(p + 9, true);
     p += 13;
-    if (size > MAX_FILE_BYTES || p + packedLen > bytes.length) throw new Error("ResZ block is out of range.");
+    claimed += size;
+    if (size > MAX_FILE_BYTES || claimed > MAX_PACK_BYTES || p + packedLen > bytes.length) {
+      throw new Error("ResZ block is out of range.");
+    }
     const packed = bytes.subarray(p, p + packedLen);
     p += packedLen;
     let data: Uint8Array;

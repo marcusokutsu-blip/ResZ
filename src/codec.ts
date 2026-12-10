@@ -36,6 +36,10 @@ const HASH_SIZE = 1 << HASH_BITS;
 const MAX_LEN = 65539;
 const ENTROPY = 0x80;
 const STAGE2 = 0x40; // bit 6 marks residual-of-residual
+// Copy offsets are uint16, so a match never reaches further than 65535.
+// The chain only has to remember that window. A full Int32Array(n) made
+// a large file cost 4 extra bytes of RAM per source byte.
+const WINDOW = 65536;
 
 const METHOD_NAME: MethodName[] = ["stored", "direct", "step", "lane", "split", "lag2", "lag8", "lpc"];
 
@@ -95,7 +99,7 @@ function lzCompress(
 
   const head = new Int32Array(HASH_SIZE);
   head.fill(-1);
-  const chain = effort === "tight" ? new Int32Array(n).fill(-1) : null;
+  const chain = effort === "tight" ? new Int32Array(WINDOW).fill(-1) : null;
   const depth = effort === "tight" ? 16 : 1;
   const w = new Writer(n + (n >> 7) + 32);
 
@@ -109,7 +113,7 @@ function lzCompress(
     const h = hashAt(src, i);
     const prev = head[h]!;
     head[h] = i;
-    if (chain) chain[i] = prev;
+    if (chain) chain[i & (WINDOW - 1)] = prev;
     return prev;
   };
 
@@ -142,7 +146,7 @@ function lzCompress(
           if (bestLen === maxLen || (effort === "flash" && bestLen >= 64)) break;
         }
         if (!chain) break;
-        cand = chain[cand]!;
+        cand = chain[cand & (WINDOW - 1)]!;
       }
     }
 

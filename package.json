@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Lossless residual quantizer. Any file type, exact restore.",
   "scripts": {
-    "test": "node --experimental-strip-types test/roundtrip.ts && node --experimental-strip-types test/prerelease.ts"
+    "test": "node --experimental-strip-types test/roundtrip.ts && node --experimental-strip-types test/prerelease.ts && node --experimental-strip-types test/large.ts"
   },
   "engines": {
     "node": ">=22"

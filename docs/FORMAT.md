@@ -19,7 +19,7 @@ Then that many file records, with no padding between them. The pack ends on the 
 | --- | ---: | --- |
 | name length | 2 | `uint16`. At most 180. |
 | name | N | UTF-8 base name. |
-| original size | 4 | `uint32`. At most 8,000,000. |
+| original size | 4 | `uint32`. The field can name 4 GiB − 1. Writers and readers enforce the working cap, 1 GiB per file and 1 GiB per pack. |
 | checksum | 4 | FNV-1a of the original bytes. |
 | method | 1 | Seat in the low 7 bits. Bit 7 set means the packed bytes are raw-deflated. |
 | packed length | 4 | `uint32`. |

@@ -29,10 +29,10 @@ On a 64 KB JSON of repeating records the raw seats were 4,833 bytes. Coding them
 
 ## Limits
 
-- 8 MB per file (`MAX_FILE_BYTES`).
-- 24 files in one pack (`MAX_FILES`).
+- 1 GiB per file, and 1 GiB of original bytes in one pack (`MAX_FILE_BYTES`, `MAX_PACK_BYTES`). The RSZ1 size fields are `uint32`, so the record can name up to 4 GiB − 1. The codec keeps the file in memory (about three copies during a pack-and-check), so the working cap stops at 1 GiB.
+- 24 files in one pack (`MAX_FILES`), sharing that 1 GiB.
 - File names are the base name only, at most 120 characters. Path separators are stripped.
-- A live send moves the pack in 6,000-byte chunks. The room code only introduces the two browsers. The bytes are not stored on a server.
+- A live send moves the pack in 6,000-byte chunks. A larger pack is more chunks, not a different channel. The room code only introduces the two browsers. The bytes are not stored on a server.
 
 ## Seats
 
@@ -87,7 +87,7 @@ Compression remains lossless. The residual stream is the compressor; dual invers
 
 ## Pre-release
 
-A book larger than one pack is cut on the existing caps: 8 MB per slice, 24 slices per pack. The slices are packed in order. Opening them in that order writes the original bytes back and checks the FNV-1a of the whole file. The live 8 MB send is unchanged.
+A book larger than one pack is cut on the working cap: 1 GiB per slice, 24 slices per pack. The slices are packed in order. Opening them in that order writes the original bytes back and checks the FNV-1a of the whole file. Anything past 1 GiB, up to whatever memory can hold, still goes through this slicer. The live send is still 6,000-byte chunks.
 
 ```ts
 import { openRelease, packRelease } from "./src/prerelease.ts";
