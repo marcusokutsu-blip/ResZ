@@ -1,23 +1,46 @@
 /**
  * ResZ seat codec. Lossless.
  *
- * Each byte is seated against a partner (the previous byte, four back,
- * or the split of a 4-vector). Repeated seats become short copy codes.
- * Whatever does not seat is booked as literals. The inverse restores
+ * Each byte is seated against a partner. Repeated seats become short copy
+ * codes. Whatever does not seat is booked as literals. The inverse restores
  * every byte. Already-tight input is stored as-is. The seat stream is
  * raw-deflated when that is smaller.
  *
- * Dual-inverse residual-of-residual: after the first seat + match,
- * the residual stream may be residualized again. The second stage is
- * kept only when the packed size strictly decreases. Restore applies
- * the inverses in reverse order.
+ * Scale seats (SIPR residual-quantization cable):
+ * - haar / haar2: reversible zoom-out. Coarse samples stay, detail is the
+ *   booked residual of residual.
+ * - pcm1 / pcm2 / pcm4: sample-domain dual inverse. pcm2 is the per-channel
+ *   step on interleaved stereo. pcm4 is the order-2 predictor.
+ * - flat: per-block choice between pcm1 and pcm4. The bit is the
+ *   flatten-and-amplify key: order-2 only when it strictly lowers the
+ *   residual (headroom), otherwise the block stays on the short step.
+ * Phi floor is 0.012 of full scale. Reconstructible fraction is the share
+ * of residual bytes inside that floor. Restore stays exact either way.
+ *
+ * Dual-inverse residual-of-residual: a second and third pure seat are kept
+ * only when the packed size strictly decreases. Restore applies the inverses
+ * in reverse order.
  */
 
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 
 export type Effort = "flash" | "tight";
 
-export type MethodName = "stored" | "direct" | "step" | "lane" | "split" | "lag2" | "lag8" | "lpc";
+export type MethodName =
+  | "stored"
+  | "direct"
+  | "step"
+  | "lane"
+  | "split"
+  | "lag2"
+  | "lag8"
+  | "lpc"
+  | "haar"
+  | "haar2"
+  | "flat"
+  | "pcm1"
+  | "pcm2"
+  | "pcm4";
 
 export type Compressed = {
   method: number;
@@ -29,6 +52,10 @@ export type Compressed = {
   booked: number;
   /** Second-stage method if residual-of-residual was used (0 = none). */
   method2?: number;
+  /** Fraction of residual bytes inside Φ_floor (0.012 of full scale). */
+  reconstructible: number;
+  /** Mean absolute residual byte, divided by 128. */
+  phiInt: number;
 };
 
 const HASH_BITS = 16;
@@ -36,15 +63,35 @@ const HASH_SIZE = 1 << HASH_BITS;
 const MAX_LEN = 65539;
 const ENTROPY = 0x80;
 const STAGE2 = 0x40; // bit 6 marks residual-of-residual
+const STAGE3 = 0x20; // bit 5 marks a third residual seat
 // Copy offsets are uint16, so a match never reaches further than 65535.
 // The chain only has to remember that window. A full Int32Array(n) made
 // a large file cost 4 extra bytes of RAM per source byte.
 const WINDOW = 65536;
+const PHI_FLOOR = 0.012 * 128;
+const FLAT_BLOCK = 32;
 
-const METHOD_NAME: MethodName[] = ["stored", "direct", "step", "lane", "split", "lag2", "lag8", "lpc"];
+const METHOD_NAME: MethodName[] = [
+  "stored",
+  "direct",
+  "step",
+  "lane",
+  "split",
+  "lag2",
+  "lag8",
+  "lpc",
+  "haar",
+  "haar2",
+  "flat",
+  "pcm1",
+  "pcm2",
+  "pcm4",
+];
+
+const PURE_METHODS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13];
 
 export function methodName(method: number): MethodName {
-  return METHOD_NAME[method & 0x3f] ?? "stored";
+  return METHOD_NAME[method & 0x0f] ?? "stored";
 }
 
 class Writer {
@@ -281,7 +328,6 @@ function splitBack(src: Uint8Array): Uint8Array {
   return o;
 }
 
-
 function lag2Forward(src: Uint8Array): Uint8Array {
   const o = new Uint8Array(src.length);
   if (src.length === 0) return o;
@@ -300,7 +346,6 @@ function lag2Back(src: Uint8Array): Uint8Array {
   return o;
 }
 
-
 function lag8Forward(src: Uint8Array): Uint8Array {
   const o = new Uint8Array(src.length);
   for (let i = 0; i < src.length; i++) {
@@ -317,27 +362,233 @@ function lag8Back(src: Uint8Array): Uint8Array {
   return o;
 }
 
-
 function lpcForward(src: Uint8Array): Uint8Array {
   const o = new Uint8Array(src.length);
   const coeffs = [154, 51, 26, 13]; // fixed approx 0.6,0.2,0.1,0.05 * 256
   for (let i = 0; i < src.length; i++) {
-    if (i < 4) { o[i] = src[i]!; continue; }
+    if (i < 4) {
+      o[i] = src[i]!;
+      continue;
+    }
     let pred = 0;
     for (let k = 0; k < 4; k++) pred += (coeffs[k]! * src[i - 1 - k]!) >> 8;
     o[i] = (src[i]! - pred) & 255;
   }
   return o;
 }
+
 function lpcBack(src: Uint8Array): Uint8Array {
   const o = new Uint8Array(src.length);
   const coeffs = [154, 51, 26, 13];
   for (let i = 0; i < src.length; i++) {
-    if (i < 4) { o[i] = src[i]!; continue; }
+    if (i < 4) {
+      o[i] = src[i]!;
+      continue;
+    }
     let pred = 0;
     for (let k = 0; k < 4; k++) pred += (coeffs[k]! * o[i - 1 - k]!) >> 8;
     o[i] = (src[i]! + pred) & 255;
   }
+  return o;
+}
+
+/** One-octave reversible Haar. Coarse samples, then detail bytes. */
+function haarForward(src: Uint8Array): Uint8Array {
+  const o = new Uint8Array(src.length);
+  const n = src.length & ~1;
+  const half = n >> 1;
+  for (let i = 0; i < half; i++) {
+    const a = src[i * 2]!;
+    const b = src[i * 2 + 1]!;
+    o[i] = a;
+    o[half + i] = (b - a) & 255;
+  }
+  if (n < src.length) o[n] = src[n]!;
+  return o;
+}
+
+function haarBack(src: Uint8Array): Uint8Array {
+  const o = new Uint8Array(src.length);
+  const n = src.length & ~1;
+  const half = n >> 1;
+  for (let i = 0; i < half; i++) {
+    const a = src[i]!;
+    const d = src[half + i]!;
+    o[i * 2] = a;
+    o[i * 2 + 1] = (a + d) & 255;
+  }
+  if (n < src.length) o[n] = src[n]!;
+  return o;
+}
+
+/** Two-octave Haar. Second zoom is on the coarse half only. */
+function haar2Forward(src: Uint8Array): Uint8Array {
+  const mid = haarForward(src);
+  const n = src.length & ~1;
+  const half = n >> 1;
+  const coarse = haarForward(mid.subarray(0, half));
+  const o = mid.slice();
+  o.set(coarse, 0);
+  return o;
+}
+
+function haar2Back(src: Uint8Array): Uint8Array {
+  const n = src.length & ~1;
+  const half = n >> 1;
+  const coarse = haarBack(src.subarray(0, half));
+  const mid = src.slice();
+  mid.set(coarse, 0);
+  return haarBack(mid);
+}
+
+function sampleAt(src: Uint8Array, i: number): number {
+  return src[i * 2]! | (src[i * 2 + 1]! << 8);
+}
+
+function writeSample(dst: Uint8Array, i: number, s: number) {
+  dst[i * 2] = s & 255;
+  dst[i * 2 + 1] = (s >>> 8) & 255;
+}
+
+function pcmDelta(src: Uint8Array, lag: 1 | 2): Uint8Array {
+  const o = new Uint8Array(src.length);
+  const n = src.length & ~1;
+  const samples = n >> 1;
+  const warm = lag === 1 ? 1 : 2;
+  for (let i = 0; i < samples && i < warm; i++) writeSample(o, i, sampleAt(src, i));
+  for (let i = warm; i < samples; i++) {
+    const s = sampleAt(src, i);
+    const pred = sampleAt(src, i - lag);
+    writeSample(o, i, (s - pred) & 0xffff);
+  }
+  for (let i = n; i < src.length; i++) o[i] = src[i]!;
+  return o;
+}
+
+function pcmDeltaBack(src: Uint8Array, lag: 1 | 2): Uint8Array {
+  const o = new Uint8Array(src.length);
+  const n = src.length & ~1;
+  const samples = n >> 1;
+  const warm = lag === 1 ? 1 : 2;
+  for (let i = 0; i < samples && i < warm; i++) writeSample(o, i, sampleAt(src, i));
+  for (let i = warm; i < samples; i++) {
+    const d = sampleAt(src, i);
+    const pred = sampleAt(o, i - lag);
+    writeSample(o, i, (d + pred) & 0xffff);
+  }
+  for (let i = n; i < src.length; i++) o[i] = src[i]!;
+  return o;
+}
+
+/** Order-2 int16 predictor: s[i] - (2*s[i-1] - s[i-2]). */
+function pcm4Forward(src: Uint8Array): Uint8Array {
+  const o = new Uint8Array(src.length);
+  const n = src.length & ~1;
+  const samples = n >> 1;
+  if (samples > 0) writeSample(o, 0, sampleAt(src, 0));
+  if (samples > 1) writeSample(o, 1, sampleAt(src, 1));
+  let p1 = samples > 0 ? sampleAt(src, 0) : 0;
+  let p0 = samples > 1 ? sampleAt(src, 1) : 0;
+  for (let i = 2; i < samples; i++) {
+    const s = sampleAt(src, i);
+    const pred = (2 * p0 - p1) & 0xffff;
+    writeSample(o, i, (s - pred) & 0xffff);
+    p1 = p0;
+    p0 = s;
+  }
+  for (let i = n; i < src.length; i++) o[i] = src[i]!;
+  return o;
+}
+
+function pcm4Back(src: Uint8Array): Uint8Array {
+  const o = new Uint8Array(src.length);
+  const n = src.length & ~1;
+  const samples = n >> 1;
+  if (samples > 0) writeSample(o, 0, sampleAt(src, 0));
+  if (samples > 1) writeSample(o, 1, sampleAt(src, 1));
+  let p1 = samples > 0 ? sampleAt(o, 0) : 0;
+  let p0 = samples > 1 ? sampleAt(o, 1) : 0;
+  for (let i = 2; i < samples; i++) {
+    const d = sampleAt(src, i);
+    const pred = (2 * p0 - p1) & 0xffff;
+    const s = (d + pred) & 0xffff;
+    writeSample(o, i, s);
+    p1 = p0;
+    p0 = s;
+  }
+  for (let i = n; i < src.length; i++) o[i] = src[i]!;
+  return o;
+}
+
+function abs16(d: number): number {
+  const s = (d << 16) >> 16;
+  return s < 0 ? -s : s;
+}
+
+/**
+ * Flatten-and-amplify. Each block of 32 samples takes order-2 only when
+ * that predictor's absolute residual is strictly smaller (headroom).
+ * Otherwise the block stays on the one-sample step. The choice bit is
+ * the amplification key. Warmup samples are stored raw.
+ */
+function flatForward(src: Uint8Array): { residual: Uint8Array; map: Uint8Array; nBlocks: number } {
+  const n = src.length & ~1;
+  const samples = n >> 1;
+  const nBlocks = Math.max(1, Math.ceil(samples / FLAT_BLOCK));
+  const map = new Uint8Array((nBlocks + 7) >> 3);
+  const o = new Uint8Array(src.length);
+  if (samples > 0) writeSample(o, 0, sampleAt(src, 0));
+  if (samples > 1) writeSample(o, 1, sampleAt(src, 1));
+  let p1 = samples > 0 ? sampleAt(src, 0) : 0;
+  let p0 = samples > 1 ? sampleAt(src, 1) : 0;
+  for (let i = 2; i < samples; ) {
+    const block = Math.floor(i / FLAT_BLOCK);
+    const end = Math.min(samples, (block + 1) * FLAT_BLOCK);
+    let cost1 = 0;
+    let cost2 = 0;
+    let a1 = p1;
+    let a0 = p0;
+    for (let j = i; j < end; j++) {
+      const s = sampleAt(src, j);
+      cost1 += abs16((s - a0) & 0xffff);
+      cost2 += abs16((s - ((2 * a0 - a1) & 0xffff)) & 0xffff);
+      a1 = a0;
+      a0 = s;
+    }
+    const use2 = cost2 < cost1;
+    if (use2) map[block >> 3] = (map[block >> 3]! | (1 << (block & 7))) & 255;
+    for (let j = i; j < end; j++) {
+      const s = sampleAt(src, j);
+      const pred = use2 ? (2 * p0 - p1) & 0xffff : p0;
+      writeSample(o, j, (s - pred) & 0xffff);
+      p1 = p0;
+      p0 = s;
+    }
+    i = end;
+  }
+  for (let i = n; i < src.length; i++) o[i] = src[i]!;
+  return { residual: o, map, nBlocks };
+}
+
+function flatBack(src: Uint8Array, map: Uint8Array): Uint8Array {
+  const o = new Uint8Array(src.length);
+  const n = src.length & ~1;
+  const samples = n >> 1;
+  if (samples > 0) writeSample(o, 0, sampleAt(src, 0));
+  if (samples > 1) writeSample(o, 1, sampleAt(src, 1));
+  let p1 = samples > 0 ? sampleAt(o, 0) : 0;
+  let p0 = samples > 1 ? sampleAt(o, 1) : 0;
+  for (let i = 2; i < samples; i++) {
+    const block = Math.floor(i / FLAT_BLOCK);
+    const use2 = ((map[block >> 3] ?? 0) >> (block & 7)) & 1;
+    const d = sampleAt(src, i);
+    const pred = use2 ? (2 * p0 - p1) & 0xffff : p0;
+    const s = (d + pred) & 0xffff;
+    writeSample(o, i, s);
+    p1 = p0;
+    p0 = s;
+  }
+  for (let i = n; i < src.length; i++) o[i] = src[i]!;
   return o;
 }
 
@@ -348,6 +599,11 @@ function forward(src: Uint8Array, method: number): Uint8Array {
   if (method === 5) return lag2Forward(src);
   if (method === 6) return lag8Forward(src);
   if (method === 7) return lpcForward(src);
+  if (method === 8) return haarForward(src);
+  if (method === 9) return haar2Forward(src);
+  if (method === 11) return pcmDelta(src, 1);
+  if (method === 12) return pcmDelta(src, 2);
+  if (method === 13) return pcm4Forward(src);
   return src;
 }
 
@@ -358,6 +614,11 @@ function back(src: Uint8Array, method: number): Uint8Array {
   if (method === 5) return lag2Back(src);
   if (method === 6) return lag8Back(src);
   if (method === 7) return lpcBack(src);
+  if (method === 8) return haarBack(src);
+  if (method === 9) return haar2Back(src);
+  if (method === 11) return pcmDeltaBack(src, 1);
+  if (method === 12) return pcmDeltaBack(src, 2);
+  if (method === 13) return pcm4Back(src);
   return src;
 }
 
@@ -372,14 +633,33 @@ function spread(src: Uint8Array): number {
   return sum / n;
 }
 
-/** Flash packs the raw seat plus the one residual that actually gets smaller. Tight tries every seat. */
+function residualMetrics(residual: Uint8Array): { reconstructible: number; phiInt: number } {
+  const n = residual.length;
+  if (n === 0) return { reconstructible: 1, phiInt: 0 };
+  let clear = 0;
+  let acc = 0;
+  for (let i = 0; i < n; i++) {
+    const v = residual[i]!;
+    const s = v < 128 ? v : v - 256;
+    const a = s < 0 ? -s : s;
+    acc += a;
+    if (a <= PHI_FLOOR) clear++;
+  }
+  return { reconstructible: clear / n, phiInt: acc / n / 128 };
+}
+
+/** Flash packs the raw seat plus the one residual that actually gets smaller. Tight tries every pure seat. */
 function methodsFor(src: Uint8Array, effort: Effort): number[] {
-  if (effort === "tight" || src.length < 64) return [1, 2, 3, 4, 5];
+  if (src.length < 64) return PURE_METHODS;
+  // Huge inputs already seat on long matches. Keep the sample predictors, skip the byte zooms.
+  if (effort === "tight" && src.length > 1_500_000) return [1, 2, 5, 11, 12, 13];
+  if (effort === "tight") return PURE_METHODS;
   const base = spread(src);
   let best = 1;
   let bestSpread = base;
   const sample = src.subarray(0, Math.min(src.length, 8192));
-  for (const method of [2, 3, 4, 5, 6, 7]) {
+  for (const method of PURE_METHODS) {
+    if (method === 1) continue;
     const score = spread(forward(sample, method));
     if (score < bestSpread * 0.85) {
       bestSpread = score;
@@ -398,112 +678,184 @@ function codeSeats(seats: Uint8Array): Uint8Array | null {
   return best.length < seats.length ? best : null;
 }
 
+function withEntropy(c: Compressed): Compressed {
+  const coded = codeSeats(c.packed);
+  if (!coded) return c;
+  return { ...c, method: c.method | ENTROPY, packed: coded };
+}
+
+function consider(best: Compressed, next: Compressed): Compressed {
+  const scored = withEntropy(next);
+  return scored.packed.length < best.packed.length ? scored : best;
+}
+
+function tryFlat(src: Uint8Array, effort: Effort): Compressed | null {
+  if (src.length < 64 || (src.length & 1) !== 0) return null;
+  const flat = flatForward(src);
+  const lz = lzCompress(flat.residual, effort);
+  const mapLen = flat.map.length;
+  const packed = new Uint8Array(4 + mapLen + lz.packed.length);
+  const view = new DataView(packed.buffer);
+  view.setUint32(0, flat.nBlocks, true);
+  packed.set(flat.map, 4);
+  packed.set(lz.packed, 4 + mapLen);
+  const metrics = residualMetrics(flat.residual);
+  return {
+    method: 10,
+    methodName: "flat",
+    packed,
+    seated: lz.seated,
+    booked: lz.booked,
+    reconstructible: metrics.reconstructible,
+    phiInt: metrics.phiInt,
+  };
+}
+
 export function compressBytes(src: Uint8Array, effort: Effort = "flash"): Compressed {
+  const storedMetrics = residualMetrics(src);
   let best: Compressed = {
     method: 0,
     methodName: "stored",
     packed: src,
     seated: 0,
     booked: src.length,
+    reconstructible: storedMetrics.reconstructible,
+    phiInt: storedMetrics.phiInt,
   };
 
-  const candidates = methodsFor(src, effort);
-  for (const method of candidates) {
-    const residual = method === 1 ? src : forward(src, method);
-    const lz = lzCompress(residual, effort);
-    if (lz.packed.length < best.packed.length) {
-      best = {
+  for (const method of methodsFor(src, effort)) {
+    const residual = forward(src, method);
+    const metrics = residualMetrics(residual);
+    const efforts: Effort[] = effort === "tight" ? ["flash", "tight"] : ["flash"];
+    for (const pass of efforts) {
+      const lz = lzCompress(residual, pass);
+      best = consider(best, {
         method,
         methodName: methodName(method),
         packed: lz.packed,
         seated: lz.seated,
         booked: lz.booked,
-      };
+        reconstructible: metrics.reconstructible,
+        phiInt: metrics.phiInt,
+      });
     }
   }
 
-  // Dual-inverse residual-of-residual: try a second residual on the residual stream.
-  // Kept only when the packed size strictly decreases.
-  if (best.method !== 0 && best.packed.length > 64) {
-    const residual = best.method === 1 ? src : forward(src, best.method);
-    for (const method2 of [2, 3, 4, 5]) {
-      if (method2 === best.method) continue;
-      const residual2 = forward(residual, method2);
-      const lz2 = lzCompress(residual2, effort);
-      if (lz2.packed.length < best.packed.length) {
-        const prefixed = new Uint8Array(1 + lz2.packed.length);
-        prefixed[0] = method2;
-        prefixed.set(lz2.packed, 1);
-        best = {
-          method: best.method | STAGE2,
-          methodName: methodName(best.method),
-          packed: prefixed,
-          seated: lz2.seated,
-          booked: lz2.booked,
-          method2,
-        };
+  if (effort === "tight" && src.length <= 1_500_000) {
+    const flat = tryFlat(src, effort);
+    if (flat) best = consider(best, flat);
+    const flatFlash = tryFlat(src, "flash");
+    if (flatFlash) best = consider(best, flatFlash);
+  }
+
+  // Dual-inverse chain per seat. A later seat's third stage can beat an
+  // earlier seat that won the first pass. Flat keeps its own map.
+  const stageSeats = src.length > 1_500_000 ? [best.method & 0x0f] : methodsFor(src, effort);
+  const stage2Methods = src.length > 1_500_000 ? [2, 12] : [2, 3, 5, 6, 8, 11, 12, 13];
+  const passes: Effort[] = effort === "tight" ? ["flash", "tight"] : ["flash"];
+  if (src.length > 64) {
+    for (const seat of stageSeats) {
+      if (seat === 0 || seat === 1 || seat === 10) continue;
+      const residual = forward(src, seat);
+      let best2 = 0;
+      let best2Len = Number.POSITIVE_INFINITY;
+      for (const method2 of stage2Methods) {
+        if (method2 === seat) continue;
+        const residual2 = forward(residual, method2);
+        const metrics = residualMetrics(residual2);
+        for (const pass of passes) {
+          const lz2 = lzCompress(residual2, pass);
+          const prefixed = new Uint8Array(1 + lz2.packed.length);
+          prefixed[0] = method2;
+          prefixed.set(lz2.packed, 1);
+          const scored = withEntropy({
+            method: seat | STAGE2,
+            methodName: methodName(seat),
+            packed: prefixed,
+            seated: lz2.seated,
+            booked: lz2.booked,
+            method2,
+            reconstructible: metrics.reconstructible,
+            phiInt: metrics.phiInt,
+          });
+          if (scored.packed.length < best2Len) {
+            best2Len = scored.packed.length;
+            best2 = method2;
+          }
+          if (scored.packed.length < best.packed.length) best = scored;
+        }
+      }
+      if (!best2 || src.length > 1_500_000) continue;
+      const residual2 = forward(forward(src, seat), best2);
+      for (const method3 of [2, 5, 8, 12]) {
+        if (method3 === seat || method3 === best2) continue;
+        const residual3 = forward(residual2, method3);
+        const metrics = residualMetrics(residual3);
+        for (const pass of passes) {
+          const lz3 = lzCompress(residual3, pass);
+          const prefixed = new Uint8Array(2 + lz3.packed.length);
+          prefixed[0] = best2 & 255;
+          prefixed[1] = method3;
+          prefixed.set(lz3.packed, 2);
+          best = consider(best, {
+            method: seat | STAGE2 | STAGE3,
+            methodName: methodName(seat),
+            packed: prefixed,
+            seated: lz3.seated,
+            booked: lz3.booked,
+            method2: best2,
+            reconstructible: metrics.reconstructible,
+            phiInt: metrics.phiInt,
+          });
+        }
       }
     }
   }
 
-
-  // Third size-gated residual stage
-  if ((best.method & STAGE2) && best.packed.length > 128) {
-    const residual = best.method & 0x3f === 1 ? src : forward(src, best.method & 0x3f);
-    // reconstruct approx residual2 from current best for third try is complex;
-    // instead try one more residual on the current residual stream when size allows
-    for (const method3 of [2, 3, 5, 6]) {
-      if (method3 === (best.method & 0x3f)) continue;
-      const residual3 = forward(residual, method3);
-      const lz3 = lzCompress(residual3, effort);
-      if (lz3.packed.length + 2 < best.packed.length) {
-        const prefixed = new Uint8Array(2 + lz3.packed.length);
-        prefixed[0] = (best.method2 ?? 0) & 255;
-        prefixed[1] = method3;
-        prefixed.set(lz3.packed, 2);
-        best = {
-          method: best.method | 0x20, // bit 5 marks stage 3
-          methodName: methodName(best.method),
-          packed: prefixed,
-          seated: lz3.seated,
-          booked: lz3.booked,
-          method2: best.method2,
-        };
-        break;
-      }
-    }
-  }
-  const coded = codeSeats(best.packed);
-  if (coded) best = { ...best, method: best.method | ENTROPY, packed: coded };
+  if ((best.method & ENTROPY) === 0) best = withEntropy(best);
   return best;
 }
 
+function flatExpand(body: Uint8Array, size: number): Uint8Array {
+  if (body.length < 4) throw new Error("ResZ flat seat is truncated.");
+  const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
+  const nBlocks = view.getUint32(0, true);
+  const mapLen = (nBlocks + 7) >> 3;
+  if (nBlocks > size + 1 || body.length < 4 + mapLen) throw new Error("ResZ flat seat is truncated.");
+  const map = body.subarray(4, 4 + mapLen);
+  const residual = lzExpand(body.subarray(4 + mapLen), size);
+  return flatBack(residual, map);
+}
+
 export function decompressBytes(packed: Uint8Array, size: number, method: number): Uint8Array {
-  const body = method & ENTROPY ? inflateRawSync(packed) : packed;
+  const inflated = method & ENTROPY ? inflateRawSync(packed) : packed;
+  const body = inflated instanceof Uint8Array ? inflated : new Uint8Array(inflated);
   const hasStage2 = (method & STAGE2) !== 0;
+  const hasStage3 = (method & STAGE3) !== 0;
   const seat = method & 0x0f;
 
   if (seat === 0) {
     if (body.length !== size) throw new Error("Stored ResZ block has the wrong length.");
     return body;
   }
-  if (seat < 1 || seat > 7) throw new Error("Unknown ResZ method.");
+  if (seat === 10) {
+    if (hasStage2 || hasStage3) throw new Error("ResZ flat seat has no outer residual.");
+    return flatExpand(body, size);
+  }
+  if (seat < 1 || seat > 13) throw new Error("Unknown ResZ method.");
 
   let recovered: Uint8Array;
-  const hasStage3 = (method & 0x20) !== 0;
   if (hasStage3) {
     if (body.length < 2) throw new Error("ResZ stage3 truncated.");
     const method2 = body[0]!;
     const method3 = body[1]!;
-    const rest = body.subarray(2);
-    recovered = lzExpand(rest, size);
+    recovered = lzExpand(body.subarray(2), size);
     recovered = back(recovered, method3);
     recovered = back(recovered, method2);
   } else if (hasStage2) {
     if (body.length < 1) throw new Error("ResZ stage2 truncated.");
     const method2 = body[0]!;
-    const rest = body.subarray(1);
-    recovered = lzExpand(rest, size);
+    recovered = lzExpand(body.subarray(1), size);
     recovered = back(recovered, method2);
   } else {
     recovered = lzExpand(body, size);

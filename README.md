@@ -47,6 +47,13 @@ Each file is tried as one of these, and the smallest exact encoding wins. The en
 | 4 | split | 4-byte reversible split (value, pair gap, two intra-pair gaps), then copy-codes. |
 | 5 | lag2 | Residual against the byte two back, then copy-codes. |
 | 6 | lag8 | Residual against the byte eight back, then copy-codes. |
+| 7 | lpc | Fixed 4-tap predictor, then copy-codes. |
+| 8 | haar | One-octave reversible Haar. Coarse bytes, then detail. |
+| 9 | haar2 | Two-octave Haar. The coarse half is zoomed again. |
+| 10 | flat | Per 32-sample choice of PCM step or order-2. Tight only. |
+| 11 | pcm1 | Int16 step. First sample stored, then differences. |
+| 12 | pcm2 | Int16 lag-2. Per-channel step on interleaved stereo. |
+| 13 | pcm4 | Int16 order-2 predictor, `2·prev − prev2`. |
 
 **Flash** packs the raw seat plus the one residual that looks smaller. **Tight** tries every seat. Both are lossless.
 
@@ -81,9 +88,24 @@ npm test
 - Lag-2 residual seat added (method 5).
 - Residual-of-residual candidates expanded; size gate unchanged.
 - Format-aware front-end (`src/format.ts`) for MP3 sync and MP4 ftyp: reversible header accounting before residual seats.
-- K-Dropz residual-token interface (`src/kdropz.ts`): serialize token → format-aware residual compress → dual-inverse restore.
+- WAV PCM peels its header before the sample seats (pcm1, pcm2, pcm4, flat). The header is restored on open.
+- Flatten-and-amplify (method 10, tight only): each 32-sample block takes the order-2 predictor only when that residual is strictly smaller. Otherwise the block stays on the one-sample step. Φ_floor stays 0.012. The reported reconstructible fraction is the share of residual bytes inside that floor. Restore stays exact.
+- Dual-inverse chain is exact through a third seat. A stage is kept only when the packed size decreases. The old stage-3 path applied the third inverse without having applied the second residual; that is fixed.
 
 Compression remains lossless. The residual stream is the compressor; dual inverse is recovery. Size gate refuses expansion.
+
+## Sim bench (2026-12-12)
+
+1 second at 16 kHz, exact restore, tight pack. Ratio is original bytes / pack bytes. η is the fraction of residual bytes inside Φ_floor = 0.012.
+
+| Signal | Seat | Ratio | η |
+| --- | --- | ---: | ---: |
+| Pure 220 Hz sine | pcm1 | 48.04× | 0.825 |
+| Enveloped chord | pcm1 | 3.06× | 0.766 |
+| Stereo two-tone with a slow envelope | lane | 2.13× | 0.441 |
+| Repeating JSON records | direct | 52.75× | 0.000 |
+
+A pure tone still collapses. A chord that does not repeat byte-for-byte lands near 3×, which is the sample predictor doing the work LZ cannot. Stereo with a moving envelope stays near 2×. JSON does not gain from the sample seats, and tight does not grow it.
 
 ## Pre-release
 

@@ -44,11 +44,21 @@ export function deserializeToken(buf: Uint8Array): ResidualTokenBytes {
   };
 }
 
-export function compressToken(tok: ResidualTokenBytes, effort: Effort = "tight"): Uint8Array {
+export type TokenSeat = {
+  packed: Uint8Array;
+  /** Fraction of residual bytes inside Φ_floor. */
+  reconstructible: number;
+  /** Mean absolute residual byte / 128. */
+  phiInt: number;
+  /** Packed payload bytes / original payload bytes. Lower is smaller. */
+  ratio: number;
+  method: number;
+};
+
+function layoutToken(tok: ResidualTokenBytes, effort: Effort): TokenSeat {
   const bytes = serializeToken(tok);
   const fmt = formatForward(bytes);
   const c = compressBytes(fmt.payload, effort);
-  // layout: kind(1) | headerLen(2) | header | payloadSize(4) | method(1) | packedLen(4) | packed
   const header = fmt.header;
   const out = new Uint8Array(1 + 2 + header.length + 4 + 1 + 4 + c.packed.length);
   out[0] = fmt.kind === "mp3" ? 1 : fmt.kind === "mp4" ? 2 : 0;
@@ -61,7 +71,22 @@ export function compressToken(tok: ResidualTokenBytes, effort: Effort = "tight")
   out[p] = c.method;
   view.setUint32(p + 1, c.packed.length, true);
   out.set(c.packed, p + 5);
-  return out;
+  return {
+    packed: out,
+    reconstructible: c.reconstructible,
+    phiInt: c.phiInt,
+    ratio: fmt.payload.length === 0 ? 1 : c.packed.length / fmt.payload.length,
+    method: c.method,
+  };
+}
+
+/** Measured residual seat. η is `reconstructible` (joint fraction under Φ_floor). */
+export function seatToken(tok: ResidualTokenBytes, effort: Effort = "tight"): TokenSeat {
+  return layoutToken(tok, effort);
+}
+
+export function compressToken(tok: ResidualTokenBytes, effort: Effort = "tight"): Uint8Array {
+  return layoutToken(tok, effort).packed;
 }
 
 export function decompressToken(packed: Uint8Array): ResidualTokenBytes {

@@ -204,6 +204,15 @@ export function labelFor(method: MethodName): string {
   if (method === "direct") return "Direct seat";
   if (method === "step") return "Step residual";
   if (method === "lane") return "Lane residual";
+  if (method === "lag2") return "Lag-2 residual";
+  if (method === "lag8") return "Lag-8 residual";
+  if (method === "lpc") return "LPC residual";
+  if (method === "haar") return "Haar scale";
+  if (method === "haar2") return "Haar two-scale";
+  if (method === "flat") return "Flatten-amplify";
+  if (method === "pcm1") return "PCM step";
+  if (method === "pcm2") return "PCM channel";
+  if (method === "pcm4") return "PCM order-2";
   return "Split residual";
 }
 

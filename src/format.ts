@@ -10,6 +10,8 @@
  * the payload after fixed-header accounting and is size-gated by the caller.
  */
 
+import { parseWav } from "./wav.ts";
+
 export type FormatKind = "raw" | "mp3" | "mp4";
 
 export function detectFormat(data: Uint8Array): FormatKind {
@@ -23,6 +25,20 @@ export function detectFormat(data: Uint8Array): FormatKind {
 
 /** Reversible header-strip for residual-friendly payload. */
 export function formatForward(data: Uint8Array): { kind: FormatKind; payload: Uint8Array; header: Uint8Array } {
+  const wav = parseWav(data);
+  if (
+    wav &&
+    wav.bitsPerSample === 16 &&
+    wav.channels >= 1 &&
+    wav.channels <= 8 &&
+    wav.dataOffset >= 44 &&
+    wav.dataSize > 0 &&
+    wav.dataOffset + wav.dataSize <= data.length
+  ) {
+    // Peel the WAV header so sample seats see PCM, not the RIFF frame.
+    // The tail after the data chunk, if any, stays in the payload.
+    return { kind: "raw", payload: data.subarray(wav.dataOffset), header: data.subarray(0, wav.dataOffset) };
+  }
   const kind = detectFormat(data);
   if (kind === "mp3" && data.length > 8) {
     // Keep sync + first header frame region; residual the body.

@@ -65,7 +65,11 @@ A live handoff is not part of the file format. The pack is split into 6,000-byte
 
 ## Residual-of-residual and format-aware (2026-12-07)
 
-- Method low bits: 0 stored, 1 direct, 2 step, 3 lane, 4 split, 5 lag2.
-- Bit 6 (0x40) set means residual-of-residual: first byte of (inflated) body is method2, remainder is the second residual seat.
+- Method low bits: 0 stored, 1 direct, 2 step, 3 lane, 4 split, 5 lag2, 6 lag8, 7 lpc, 8 haar, 9 haar2, 10 flat, 11 pcm1, 12 pcm2, 13 pcm4.
+- Bit 5 (0x20) set means a third residual seat. The inflated body starts with method2, method3, then the third residual seat.
+- Bit 6 (0x40) set means residual-of-residual: first byte of the (inflated) body is method2, remainder is the second residual seat. Not combined with flat.
 - Bit 7 remains entropy (raw deflate).
-- Format-aware path (used by K-Dropz token interface) stores kind + header + original payload size before the residual pack so the dual inverse can reverse the header accounting.
+- Bit 4 (0x10), at the pack layer only, marks a format prefix: uint16 header length, header bytes, then the residual pack. WAV PCM peels its header here so the sample seats see the data chunk. MP3 and MP4 peel a fixed header the same way.
+- Flat (method 10) layout after inflate: uint32 block count, one choice bit per 32 int16 samples (packed into bytes), then the copy-coded residual. Bit 1 selects the order-2 sample predictor. Bit 0 keeps the one-sample step. The choice is kept only inside a tight pack, and only when the whole seat is smaller.
+- pcm1 / pcm2 / pcm4 are int16 predictors (step, lag-2, order-2). pcm2 is the per-channel step when samples are interleaved stereo. All are mod 65536, so the inverse is exact.
+- haar / haar2 are reversible byte Haar seats. Coarse samples lead, detail follows. haar2 zooms the coarse half once more.
