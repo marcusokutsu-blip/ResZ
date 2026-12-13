@@ -1,5 +1,6 @@
 {
   "name": "resz",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Lossless residual quantizer. Any file type, exact restore.",

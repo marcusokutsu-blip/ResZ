@@ -67,9 +67,36 @@ const rows: { name: string; data: Uint8Array }[] = [
       Array.from({ length: 400 }, (_, i) => `{"id":${i % 20},"note":"residual","v":${i % 7}}`).join("\n"),
     ),
   },
+  {
+    name: "stereo-same",
+    data: wav(
+      rate,
+      (i) => Math.sin((2 * Math.PI * 220 * i) / rate) * 8000,
+      2,
+    ),
+  },
+  {
+    name: "beat",
+    data: wav(rate, (i) => {
+      const t = i / rate;
+      return (Math.sin(2 * Math.PI * 440 * t) + Math.sin(2 * Math.PI * 442 * t)) * 4000;
+    }),
+  },
+  {
+    name: "mix",
+    data: wav(rate, (i) => {
+      const t = i / rate;
+      const n = ((Math.imul(i + 1, 1664525) + 1013904223) >>> 0) / 4294967296 - 0.5;
+      return (
+        Math.sin(2 * Math.PI * 55 * t) * 5000 +
+        (Math.sin(2 * Math.PI * 220 * t) + Math.sin(2 * Math.PI * 277 * t) + Math.sin(2 * Math.PI * 330 * t)) * 1500 +
+        n * 2500
+      );
+    }),
+  },
 ];
 
-console.log("name          effort  method     bytes    packed   ratio  η      phi");
+console.log("name          effort  front     method     bytes    packed   %left  ratio");
 const tightPacked = new Map<string, number>();
 for (const row of rows) {
   const payload = formatForward(row.data).payload;
@@ -83,11 +110,11 @@ for (const row of rows) {
     if (effort === "flash") tightPacked.set(row.name, bundle.packed);
     else assert.ok(bundle.packed <= tightPacked.get(row.name)!, `${row.name} tight grew`);
     const ratio = (row.data.length / bundle.packed).toFixed(2).padStart(6);
-    const eta = raw.reconstructible.toFixed(3).padStart(6);
-    const phi = raw.phiInt.toFixed(3).padStart(6);
+    const left = `${Math.round((100 * bundle.packed) / row.data.length)}%`.padStart(5);
     const method = bundle.files[0]!.method;
+    const front = bundle.files[0]!.front;
     console.log(
-      `${row.name.padEnd(13)} ${effort.padEnd(6)} ${method.padEnd(10)} ${String(row.data.length).padStart(7)} ${String(bundle.packed).padStart(8)} ${ratio} ${eta} ${phi}`,
+      `${row.name.padEnd(13)} ${effort.padEnd(6)} ${front.padEnd(9)} ${method.padEnd(10)} ${String(row.data.length).padStart(7)} ${String(bundle.packed).padStart(8)} ${left} ${ratio}`,
     );
   }
 }

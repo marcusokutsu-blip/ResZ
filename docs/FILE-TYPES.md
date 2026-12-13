@@ -29,4 +29,4 @@ If a seat is not smaller than the original, ResZ stores the file. That is the co
 
 ## What will shrink
 
-PCM audio, logs, CSV, JSON, source, and other data with repeated or slowly changing bytes. A pure tone is an extreme case (about 16× on the sine WAV above). Speech and music WAVs shrink less. Measure the file you have. The pack report is the measurement.
+PCM audio, logs, CSV, JSON, source, and other data with repeated or slowly changing bytes. A pure tone is an extreme case. Stereo PCM can shrink further when each channel is split into its own plane, or into mid/side, and that layout is smaller. Speech and music WAVs shrink less. An MP3 or MP4 that is already entropy-coded usually stays within a few percent of its original size. Measure the file you have. The pack report is the measurement.

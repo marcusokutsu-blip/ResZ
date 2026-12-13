@@ -7,6 +7,7 @@ import {
   type MethodName,
 } from "./codec.ts";
 import { formatForward, formatBack } from "./format.ts";
+import { interleaveStereo, parseWav, stereoPlanes } from "./wav.ts";
 
 export const MAX_FILE_BYTES = 0x4000_0000;
 export const MAX_PACK_BYTES = MAX_FILE_BYTES;
@@ -19,6 +20,8 @@ export type PackReport = {
   original: number;
   packed: number;
   method: MethodName;
+  /** ShinWav front-end, kept only when it strictly shrinks a 16-bit stereo WAV. */
+  front: "none" | "planar" | "midside";
   seated: number;
   booked: number;
 };
@@ -57,6 +60,19 @@ function u32(view: DataView, offset: number, value: number) {
   view.setUint32(offset, value, true);
 }
 
+function prefixPack(header: Uint8Array, body: Uint8Array, mode: number): Uint8Array {
+  const extra = mode ? 1 : 0;
+  const pref = new Uint8Array(2 + extra + header.length + body.length);
+  const h = header.length | (mode ? 0x8000 : 0);
+  pref[0] = h & 255;
+  pref[1] = (h >>> 8) & 255;
+  let o = 2;
+  if (mode) pref[o++] = mode;
+  pref.set(header, o);
+  pref.set(body, o + header.length);
+  return pref;
+}
+
 export function packFiles(
   files: { name: string; data: Uint8Array }[],
   effort: Effort = "flash",
@@ -85,22 +101,31 @@ export function packFiles(
     if (nameBytes.length > 180) throw new Error(`${file.name} has a name that is too long.`);
     const t0 = now();
     const fmt = formatForward(file.data);
-    const compressed = compressBytes(fmt.payload, effort);
-    // Prefix format header so restore can reverse exactly.
-    let finalPacked = compressed.packed;
-    let finalMethod = compressed.method;
-    if (fmt.header.length > 0) {
-      const pref = new Uint8Array(2 + fmt.header.length + compressed.packed.length);
-      pref[0] = fmt.header.length & 255;
-      pref[1] = (fmt.header.length >>> 8) & 255;
-      pref.set(fmt.header, 2);
-      pref.set(compressed.packed, 2 + fmt.header.length);
-      finalPacked = pref;
-      finalMethod = compressed.method | 0x10; // bit 4 marks format prefix
+    let compressed = compressBytes(fmt.payload, effort);
+    let front: PackReport["front"] = "none";
+    let finalPacked = fmt.header.length > 0 ? prefixPack(fmt.header, compressed.packed, 0) : compressed.packed;
+    const wav = parseWav(file.data);
+    if (
+      wav &&
+      wav.bitsPerSample === 16 &&
+      wav.channels === 2 &&
+      wav.dataSize === fmt.payload.length &&
+      wav.dataSize % 4 === 0 &&
+      fmt.header.length > 0
+    ) {
+      for (const candidate of ["planar", "midside"] as const) {
+        const planes = stereoPlanes(fmt.payload, candidate);
+        const seated = compressBytes(planes, effort);
+        const packed = prefixPack(fmt.header, seated.packed, candidate === "planar" ? 1 : 2);
+        if (packed.length < finalPacked.length) {
+          compressed = seated;
+          finalPacked = packed;
+          front = candidate;
+        }
+      }
     }
     packMs += now() - t0;
-    const restoredPayload = decompressBytes(compressed.packed, fmt.payload.length, compressed.method);
-    const check = formatBack(fmt.kind, restoredPayload, fmt.header);
+    const finalMethod = fmt.header.length > 0 ? compressed.method | 0x10 : compressed.method;
     const header = new Uint8Array(2 + nameBytes.length + 4 + 4 + 1 + 4);
     const view = new DataView(header.buffer);
     u16(view, 0, nameBytes.length);
@@ -116,6 +141,7 @@ export function packFiles(
       original: file.data.length,
       packed: finalPacked.length,
       method: compressed.methodName,
+      front,
       seated: compressed.seated,
       booked: compressed.booked,
     });
@@ -183,12 +209,24 @@ export function openPack(bytes: Uint8Array): OpenedFile[] {
     let data: Uint8Array;
     if (method & 0x10) {
       if (packed.length < 2) throw new Error("ResZ format prefix truncated.");
-      const hLen = packed[0]! | (packed[1]! << 8);
-      const header = packed.subarray(2, 2 + hLen);
-      const body = packed.subarray(2 + hLen);
+      let hLen = packed[0]! | (packed[1]! << 8);
+      let cursor = 2;
+      let mode = 0;
+      if (hLen & 0x8000) {
+        hLen &= 0x7fff;
+        if (packed.length < 3) throw new Error("ResZ format prefix truncated.");
+        mode = packed[2]!;
+        cursor = 3;
+      }
+      if (cursor + hLen > packed.length) throw new Error("ResZ format prefix truncated.");
+      const header = packed.subarray(cursor, cursor + hLen);
+      const body = packed.subarray(cursor + hLen);
       const payloadSize = size - hLen;
-      const payload = decompressBytes(body, payloadSize, method & ~0x10);
-      data = formatBack("raw", payload, header); // kind not needed for concat
+      let payload = decompressBytes(body, payloadSize, method & ~0x10);
+      if (mode === 1) payload = interleaveStereo(payload, "planar");
+      else if (mode === 2) payload = interleaveStereo(payload, "midside");
+      else if (mode !== 0) throw new Error("ResZ stereo front-end is unknown.");
+      data = formatBack("raw", payload, header);
     } else {
       data = decompressBytes(packed, size, method);
     }

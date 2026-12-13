@@ -94,18 +94,41 @@ npm test
 
 Compression remains lossless. The residual stream is the compressor; dual inverse is recovery. Size gate refuses expansion.
 
-## Sim bench (2026-12-12)
+## Sim bench (2026-12-12, v0.2.0)
 
-1 second at 16 kHz, exact restore, tight pack. Ratio is original bytes / pack bytes. η is the fraction of residual bytes inside Φ_floor = 0.012.
+1 second at 16 kHz, exact restore, tight pack. `% left` is pack bytes / original bytes. The front column is the ShinWav stereo split, kept only when it is strictly smaller than interleaved PCM.
 
-| Signal | Seat | Ratio | η |
-| --- | --- | ---: | ---: |
-| Pure 220 Hz sine | pcm1 | 48.04× | 0.825 |
-| Enveloped chord | pcm1 | 3.06× | 0.766 |
-| Stereo two-tone with a slow envelope | lane | 2.13× | 0.441 |
-| Repeating JSON records | direct | 52.75× | 0.000 |
+| Signal | Front | Seat | % left | Ratio |
+| --- | --- | --- | ---: | ---: |
+| Pure 220 Hz sine | none | pcm1 | 2% | 48.04× |
+| Enveloped chord | none | pcm1 | 33% | 3.06× |
+| Stereo two-tone, slow envelope | planar | pcm1 | 22% | 4.53× |
+| Same sine on both channels | planar | pcm1 | 1% | 95.59× |
+| 440 Hz against 442 Hz | none | pcm1 | 21% | 4.86× |
+| Bass, chord, and noise | none | pcm1 | 30% | 3.32× |
+| Repeating JSON records | none | direct | 2% | 52.75× |
 
-A pure tone still collapses. A chord that does not repeat byte-for-byte lands near 3×, which is the sample predictor doing the work LZ cannot. Stereo with a moving envelope stays near 2×. JSON does not gain from the sample seats, and tight does not grow it.
+Interleaved stereo, without the new front, left 47% of the two-tone file and 2% of the identical-channel file. Planar split cut those to 22% and 1%. That is the gain. It is stereo PCM whose channels each look like a tone. It is not a smaller MP3.
+
+Real ffmpeg files, tight pack, exact restore:
+
+| File | What it was | % left | Ratio | Front |
+| --- | --- | ---: | ---: | --- |
+| `tone.wav` | 16 kHz sine, 1 second | 2% | 54.93× | none |
+| `tone.mp3` | LAME of that sine | 35% | 2.82× | none |
+| `noise.mp3` | 2 seconds of white noise, 192 kbps | 98% | 1.02× | none |
+| `clip.mp4` | 1 second H.264 + AAC | 93% | 1.07× | none |
+| `echo.wav` | 44.1 kHz sine with a delay | 4% | 22.69× | none |
+
+Already-packed audio and video stay near the original size. A sine's MP3 still has some leftover structure. A noise MP3 does not.
+
+## ShinWav folded in (v0.2.0)
+
+The private ShinWav lab is retired into this version. What came over is the reversible stereo front: split the two channels into planes, and try integer mid/side, then keep that layout only when the pack is strictly smaller. Decode interleaves it back. There is no second container and no `.wavs` file.
+
+What did not come over, because the lab measured it and it did not shrink a mix: a 10-band split, short pulses, a shared Klein choice taken from the past block, a noise gate, and an Opus file plus an exact correction. Those made the file larger or left it the same. Opus at 128 kbps is still the small near-transparent file, and it is lossy. ResZ stays exact.
+
+The `$140` plugin pitch is not part of ResZ. This repository is the compressor.
 
 ## Pre-release
 

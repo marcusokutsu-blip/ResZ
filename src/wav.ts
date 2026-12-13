@@ -77,3 +77,50 @@ export function joinChannels(channels: Uint8Array[], bits: number): Uint8Array {
   }
   return out;
 }
+
+function toI16(n: number): number {
+  n = n | 0;
+  n &= 0xffff;
+  return n >= 0x8000 ? n - 0x10000 : n;
+}
+
+/** Stereo PCM as two contiguous planes. `midside` is the ShinWav integer mid/side. */
+export function stereoPlanes(pcm: Uint8Array, mode: "planar" | "midside"): Uint8Array {
+  if (pcm.length % 4 !== 0) throw new Error("Stereo PCM length is not a whole number of frames.");
+  const frames = pcm.length / 4;
+  const out = new Uint8Array(pcm.length);
+  const src = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+  const dst = new DataView(out.buffer);
+  for (let i = 0; i < frames; i++) {
+    let l = src.getInt16(i * 4, true);
+    let r = src.getInt16(i * 4 + 2, true);
+    if (mode === "midside") {
+      const side = toI16(l - r);
+      l = toI16(l - (side >> 1));
+      r = side;
+    }
+    dst.setInt16(i * 2, l, true);
+    dst.setInt16(frames * 2 + i * 2, r, true);
+  }
+  return out;
+}
+
+export function interleaveStereo(planar: Uint8Array, mode: "planar" | "midside"): Uint8Array {
+  if (planar.length % 4 !== 0) throw new Error("Planar PCM length is not a whole number of frames.");
+  const frames = planar.length / 4;
+  const out = new Uint8Array(planar.length);
+  const src = new DataView(planar.buffer, planar.byteOffset, planar.byteLength);
+  const dst = new DataView(out.buffer);
+  for (let i = 0; i < frames; i++) {
+    let l = src.getInt16(i * 2, true);
+    let r = src.getInt16(frames * 2 + i * 2, true);
+    if (mode === "midside") {
+      const side = r;
+      l = toI16(l + (side >> 1));
+      r = toI16(l - side);
+    }
+    dst.setInt16(i * 4, l, true);
+    dst.setInt16(i * 4 + 2, r, true);
+  }
+  return out;
+}
