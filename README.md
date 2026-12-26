@@ -1,46 +1,30 @@
 # ResZ
 
-Lossless residual quantizer. Drop any file, seat what repeats, book the rest, and restore every byte.
+Lossless residual quantizer. Pack any file, including WAV, MP3, and MP4, and restore every byte.
 
-ResZ is format-aware for MP3 and MP4: it residualizes the payload after fixed-header accounting and restores the original bytes exactly. Other files remain pure byte strings. The extension is kept. Opening a `.resz` pack writes the original bytes back, checked with FNV-1a.
+ResZ tries a set of reversible residual "seats" on each file, keeps the smallest exact encoding, and stores the file unchanged when no seat is smaller. Opening a `.resz` pack writes the original bytes and file names back, and each file is checked with FNV-1a. TypeScript, run directly on Node 22 or newer. Version 0.2.0.
 
-## What was confirmed
+## How it works
 
-The pack input accepts every file type. There is no extension allow-list. These were packed and opened back, byte for byte:
+- **Any file type.** The packer has no extension allow-list. The extension is kept as part of the file name.
+- **Format-aware front end** (`src/format.ts`). 16-bit PCM WAV has its header peeled so the sample seats see the PCM data. MP3 (sync word) and MP4/ISO BMFF (`ftyp`) have a fixed header peeled. The header is put back on open. Other files are treated as plain byte strings.
+- **Stereo front (ShinWav).** For 16-bit stereo WAV, the two channels are split into planes, and integer mid/side is tried. The layout is kept only when the pack is strictly smaller. Decode interleaves it back. There is no separate container.
+- **Entropy stage.** The seat stream is written raw, then raw-deflated (level 9 or 6) when that is smaller. Bit 7 of the method byte marks a coded stream.
+- **Residual-of-residual.** A second and a third seat can be chained on the residual. A stage is kept only when the packed size strictly decreases. Restore applies the inverses in reverse order.
+- **Size gate.** A file is never stored larger than the original because of a seat; if nothing shrinks it, it is stored whole.
 
-| File | What it was | Bytes | Seat | Packed | Ratio | Exact |
-| --- | --- | ---: | --- | ---: | ---: | --- |
-| `tone.wav` | PCM, 16 kHz, 1 second sine | 32,078 | direct | 1,972 | 16.27× | yes |
-| `tone.mp3` | LAME MP3 of that WAV | 2,312 | step | 2,027 | 1.14× | yes |
-| `clip.mp4` | H.264 + AAC, 160×120, 1 second | 15,276 | direct | 14,619 | 1.04× | yes |
-| `notes.txt` | UTF-8 text in the same pack | 24 | stored | 24 | 1.00× | yes |
+### Effort
 
-Names came back unchanged: `tone.wav`, `tone.mp3`, `clip.mp4`.
+- **Flash** (default) packs the raw seat plus the one residual that scores smaller.
+- **Tight** tries every pure seat for inputs up to 1,500,000 bytes, and also tries the flat seat. Above that size it tries a smaller set of seats.
 
-MP3 and MP4 are already compressed, so the gain is small. That is expected. A quiet or tonal WAV, a log, or any other raw capture shrinks when the bytes repeat. Random bytes and zip-like files are stored whole instead of being expanded. Either way the restore is exact.
-
-`npm test` rebuilds a WAV, an MPEG frame tagged `.mp3`, and an ISO BMFF `.mp4`, packs them together, and checks the bytes and the names.
-
-## Entropy stage
-
-The seats are written raw, then raw-deflated when that is smaller. Bit 7 of the method byte marks a coded seat stream. Restore inflates, then applies the inverse seat.
-
-On a 64 KB JSON of repeating records the raw seats were 4,833 bytes. Coding them lands at 1,037, against 2,877 for deflate-9 on the JSON itself. The seats were already there. The writing was the gap.
-
-## Limits
-
-- 1 GiB per file, and 1 GiB of original bytes in one pack (`MAX_FILE_BYTES`, `MAX_PACK_BYTES`). The RSZ1 size fields are `uint32`, so the record can name up to 4 GiB − 1. The codec keeps the file in memory (about three copies during a pack-and-check), so the working cap stops at 1 GiB.
-- 24 files in one pack (`MAX_FILES`), sharing that 1 GiB.
-- File names are the base name only, at most 120 characters. Path separators are stripped.
-- A live send moves the pack in 6,000-byte chunks. A larger pack is more chunks, not a different channel. The room code only introduces the two browsers. The bytes are not stored on a server.
+Both are lossless.
 
 ## Seats
 
-Each file is tried as one of these, and the smallest exact encoding wins. The entropy stage runs after the seat is chosen.
-
 | Method | Name | What it does |
 | --- | --- | --- |
-| 0 | stored | Original bytes. Used when a seat would not be smaller. |
+| 0 | stored | Original bytes. Used when no seat is smaller. |
 | 1 | direct | Copy-codes repeated runs in the raw bytes. |
 | 2 | step | Residual against the previous byte, then copy-codes. |
 | 3 | lane | Residual against the byte four back, then copy-codes. |
@@ -55,7 +39,7 @@ Each file is tried as one of these, and the smallest exact encoding wins. The en
 | 12 | pcm2 | Int16 lag-2. Per-channel step on interleaved stereo. |
 | 13 | pcm4 | Int16 order-2 predictor, `2·prev − prev2`. |
 
-**Flash** packs the raw seat plus the one residual that looks smaller. **Tight** tries every seat. Both are lossless.
+The PCM seats work mod 65536, so their inverses are exact.
 
 ## Library
 
@@ -69,34 +53,42 @@ const bundle = packFiles(
 const files = openPack(bundle.bytes);
 ```
 
-`bundle.files` reports the seat, the packed size, and how many source bytes were seated versus booked. `openPack` throws if the magic, the length, or the checksum does not match.
+`bundle.files` reports, per file, the seat, the stereo front, the packed size, and how many source bytes were seated versus booked. `openPack` throws if the magic, the version, a length, or a checksum does not match.
 
-## Pack layout
+### Large files: pre-release packs
 
-See [docs/FORMAT.md](docs/FORMAT.md). File-type notes are in [docs/FILE-TYPES.md](docs/FILE-TYPES.md).
+A file up to 1 GiB fits in one pack. `packRelease` slices a larger file at 1 GiB and writes each group of slices as its own pack, named `<stem>.000.resz`, `<stem>.001.resz`, and so on. It also records the FNV-1a of the whole source file. `openRelease` opens the packs in order and joins the slices back into the original bytes.
 
-## Run the check
+```ts
+import { openRelease, packRelease } from "./src/prerelease.ts";
 
-Node 22 or newer:
-
-```bash
-npm test
+const release = packRelease("pages.tsv", bookBytes, "tight");
+const restored = openRelease(release.packs.map((pack) => pack.bytes));
 ```
 
-## Stronger residual compressor (2026-12-07)
+## Limits
 
-- Lag-2 residual seat added (method 5).
-- Residual-of-residual candidates expanded; size gate unchanged.
-- Format-aware front-end (`src/format.ts`) for MP3 sync and MP4 ftyp: reversible header accounting before residual seats.
-- WAV PCM peels its header before the sample seats (pcm1, pcm2, pcm4, flat). The header is restored on open.
-- Flatten-and-amplify (method 10, tight only): each 32-sample block takes the order-2 predictor only when that residual is strictly smaller. Otherwise the block stays on the one-sample step. Φ_floor stays 0.012. The reported reconstructible fraction is the share of residual bytes inside that floor. Restore stays exact.
-- Dual-inverse chain is exact through a third seat. A stage is kept only when the packed size decreases. The old stage-3 path applied the third inverse without having applied the second residual; that is fixed.
+- 1 GiB per file and 1 GiB of original bytes per pack (`MAX_FILE_BYTES`, `MAX_PACK_BYTES`). The RSZ1 size fields are `uint32`, but the codec holds the file in memory, so the working cap is 1 GiB.
+- Up to 24 files per pack (`MAX_FILES`), sharing that 1 GiB.
+- File names are stored as the base name only, at most 120 characters. Path separators are stripped.
+- A live send moves the pack in 6,000-byte chunks (`src/share.ts`). A larger pack means more chunks on the same channel. The room code only introduces the two browsers; the bytes are not stored on a server.
 
-Compression remains lossless. The residual stream is the compressor; dual inverse is recovery. Size gate refuses expansion.
+## Measured results
 
-## Sim bench (2026-12-12, v0.2.0)
+Results recorded in this repository. Every restore was exact.
 
-1 second at 16 kHz, exact restore, tight pack. `% left` is pack bytes / original bytes. The front column is the ShinWav stereo split, kept only when it is strictly smaller than interleaved PCM.
+Earlier check, packed and opened back byte for byte:
+
+| File | What it was | Bytes | Seat | Packed | Ratio |
+| --- | --- | ---: | --- | ---: | ---: |
+| `tone.wav` | PCM, 16 kHz, 1 second sine | 32,078 | direct | 1,972 | 16.27× |
+| `tone.mp3` | LAME MP3 of that WAV | 2,312 | step | 2,027 | 1.14× |
+| `clip.mp4` | H.264 + AAC, 160×120, 1 second | 15,276 | direct | 14,619 | 1.04× |
+| `notes.txt` | UTF-8 text in the same pack | 24 | stored | 24 | 1.00× |
+
+Entropy stage, on a 64 KB JSON of repeating records: the raw seats were 4,833 bytes, and coding them gave 1,037 bytes, against 2,877 bytes for deflate-9 on the JSON itself.
+
+Sim bench (2026-12-12, v0.2.0). 1 second at 16 kHz, tight pack. `% left` is pack bytes divided by original bytes.
 
 | Signal | Front | Seat | % left | Ratio |
 | --- | --- | --- | ---: | ---: |
@@ -108,9 +100,9 @@ Compression remains lossless. The residual stream is the compressor; dual invers
 | Bass, chord, and noise | none | pcm1 | 30% | 3.32× |
 | Repeating JSON records | none | direct | 2% | 52.75× |
 
-Interleaved stereo, without the new front, left 47% of the two-tone file and 2% of the identical-channel file. Planar split cut those to 22% and 1%. That is the gain. It is stereo PCM whose channels each look like a tone. It is not a smaller MP3.
+Interleaved stereo, without the stereo front, left 47% of the two-tone file and 2% of the identical-channel file. The planar split cut those to 22% and 1%.
 
-Real ffmpeg files, tight pack, exact restore:
+Real ffmpeg files, tight pack:
 
 | File | What it was | % left | Ratio | Front |
 | --- | --- | ---: | ---: | --- |
@@ -120,24 +112,33 @@ Real ffmpeg files, tight pack, exact restore:
 | `clip.mp4` | 1 second H.264 + AAC | 93% | 1.07× | none |
 | `echo.wav` | 44.1 kHz sine with a delay | 4% | 22.69× | none |
 
-Already-packed audio and video stay near the original size. A sine's MP3 still has some leftover structure. A noise MP3 does not.
+MP3 and MP4 are already entropy-coded, so they usually stay close to their original size. PCM audio, logs, CSV, JSON, source, and other data with repeated or slowly changing bytes shrink more. Measure the file you have; the pack report is the measurement.
 
-## ShinWav folded in (v0.2.0)
+## Tests
 
-The private ShinWav lab is retired into this version. What came over is the reversible stereo front: split the two channels into planes, and try integer mid/side, then keep that layout only when the pack is strictly smaller. Decode interleaves it back. There is no second container and no `.wavs` file.
-
-What did not come over, because the lab measured it and it did not shrink a mix: a 10-band split, short pulses, a shared Klein choice taken from the past block, a noise gate, and an Opus file plus an exact correction. Those made the file larger or left it the same. Opus at 128 kbps is still the small near-transparent file, and it is lossy. ResZ stays exact.
-
-The `$140` plugin pitch is not part of ResZ. This repository is the compressor.
-
-## Pre-release
-
-A book that fits in 1 GiB is one file in one pack. `pages.tsv` is about 805 MB, so the pre-release of that book is one pack. A book past 1 GiB is sliced at 1 GiB by `packRelease`. Each slice is its own pack, because a pack holds 1 GiB of original bytes. Up to 24 smaller files can share a pack when they sum to that 1 GiB. Opening the packs in order writes the original bytes back and checks the FNV-1a of the whole file. The live send is still 6,000-byte chunks, so a larger pack is more chunks on the same channel.
-
-```ts
-import { openRelease, packRelease } from "./src/prerelease.ts";
-
-const release = packRelease("pages.tsv", bookBytes, "tight");
-const restored = openRelease(release.packs.map((pack) => pack.bytes));
+```bash
+npm test
 ```
 
+`npm test` runs six scripts: a round trip of a generated WAV, MP3, MP4, and text file in one pack (flash and tight), refinement checks, a residual-token round trip, multi-pack release checks, the sim bench, and a large-file check. The round-trip test builds its own media files and does not need ffmpeg.
+
+## Format and file types
+
+- [docs/FORMAT.md](docs/FORMAT.md): RSZ1 pack layout.
+- [docs/FILE-TYPES.md](docs/FILE-TYPES.md): file-type notes and what does or does not shrink.
+
+## Layout
+
+```text
+src/codec.ts       seat codec: residuals, copy-coding, entropy stage, dual-inverse chain
+src/format.ts      header peel for WAV PCM, MP3, and MP4
+src/wav.ts         WAV parsing and stereo plane split
+src/stereo.ts      stereo helpers
+src/channel.ts     per-channel residual compression for multi-channel WAV
+src/pack.ts        RSZ1 pack and open, limits, pack report
+src/prerelease.ts  multi-pack release for files over 1 GiB
+src/share.ts       6,000-byte chunking and room codes for a live send
+src/kdropz.ts      residual-token interface
+test/              round-trip, refinement, token, release, bench, and large-file checks
+docs/              format and file-type notes
+```
