@@ -3,10 +3,12 @@ import {
   decompressBytes,
   fnv32,
   methodName,
+  METHOD_HYBRID,
   type Effort,
   type MethodName,
 } from "./codec.ts";
 import { formatForward, formatBack } from "./format.ts";
+import { decodeHybridWav, encodeHybridWav } from "./hybrid.ts";
 import { interleaveStereo, parseWav, stereoPlanes } from "./wav.ts";
 
 export const MAX_FILE_BYTES = 0x4000_0000;
@@ -14,6 +16,12 @@ export const MAX_PACK_BYTES = MAX_FILE_BYTES;
 export const MAX_FILES = 24;
 
 const MAGIC = [0x52, 0x53, 0x5a, 0x31]; // RSZ1
+const VERSION_V1 = 1;
+const VERSION_V2 = 2;
+const FLAG_FORMAT = 0x01;
+const FLAG_LOSSY = 0x02;
+
+export type PackEffort = Effort | "hybrid";
 
 export type PackReport = {
   name: string;
@@ -24,6 +32,8 @@ export type PackReport = {
   front: "none" | "planar" | "midside";
   seated: number;
   booked: number;
+  /** True when the pack was written by the opt-in hybrid LOSSY mode. */
+  lossy?: boolean;
 };
 
 export type OpenedFile = {
@@ -75,7 +85,7 @@ function prefixPack(header: Uint8Array, body: Uint8Array, mode: number): Uint8Ar
 
 export function packFiles(
   files: { name: string; data: Uint8Array }[],
-  effort: Effort = "flash",
+  effort: PackEffort = "flash",
 ): Bundle {
   if (files.length === 0) throw new Error("Add a file first.");
   if (files.length > MAX_FILES) throw new Error(`ResZ packs up to ${MAX_FILES} files at a time.`);
@@ -100,58 +110,84 @@ export function packFiles(
     const nameBytes = new TextEncoder().encode(name);
     if (nameBytes.length > 180) throw new Error(`${file.name} has a name that is too long.`);
     const t0 = now();
-    const fmt = formatForward(file.data);
-    let compressed = compressBytes(fmt.payload, effort);
+    let compressedMethod = 0;
+    let methodLabel: MethodName = "stored";
     let front: PackReport["front"] = "none";
-    let finalPacked = fmt.header.length > 0 ? prefixPack(fmt.header, compressed.packed, 0) : compressed.packed;
-    const wav = parseWav(file.data);
-    if (
-      wav &&
-      wav.bitsPerSample === 16 &&
-      wav.channels === 2 &&
-      wav.dataSize === fmt.payload.length &&
-      wav.dataSize % 4 === 0 &&
-      fmt.header.length > 0
-    ) {
-      for (const candidate of ["planar", "midside"] as const) {
-        const planes = stereoPlanes(fmt.payload, candidate);
-        const seated = compressBytes(planes, effort);
-        const packed = prefixPack(fmt.header, seated.packed, candidate === "planar" ? 1 : 2);
-        if (packed.length < finalPacked.length) {
-          compressed = seated;
-          finalPacked = packed;
-          front = candidate;
+    let seated = 0;
+    let booked = file.data.length;
+    let finalPacked: Uint8Array;
+    let flags = 0;
+    let checksum = fnv32(file.data);
+    let lossy = false;
+
+    if (effort === "hybrid") {
+      const hybrid = encodeHybridWav(file.data);
+      compressedMethod = METHOD_HYBRID;
+      methodLabel = "hybrid";
+      finalPacked = hybrid.packed;
+      flags = FLAG_LOSSY;
+      checksum = fnv32(hybrid.stats.wav);
+      lossy = true;
+      booked = file.data.length;
+    } else {
+      const fmt = formatForward(file.data);
+      let compressed = compressBytes(fmt.payload, effort);
+      finalPacked = fmt.header.length > 0 ? prefixPack(fmt.header, compressed.packed, 0) : compressed.packed;
+      const wav = parseWav(file.data);
+      if (
+        wav &&
+        wav.bitsPerSample === 16 &&
+        wav.channels === 2 &&
+        wav.dataSize === fmt.payload.length &&
+        wav.dataSize % 4 === 0 &&
+        fmt.header.length > 0
+      ) {
+        for (const candidate of ["planar", "midside"] as const) {
+          const planes = stereoPlanes(fmt.payload, candidate);
+          const seatedTry = compressBytes(planes, effort);
+          const packed = prefixPack(fmt.header, seatedTry.packed, candidate === "planar" ? 1 : 2);
+          if (packed.length < finalPacked.length) {
+            compressed = seatedTry;
+            finalPacked = packed;
+            front = candidate;
+          }
         }
       }
+      compressedMethod = compressed.method;
+      methodLabel = compressed.methodName;
+      seated = compressed.seated;
+      booked = compressed.booked;
+      if (fmt.header.length > 0) flags |= FLAG_FORMAT;
     }
     packMs += now() - t0;
-    const finalMethod = fmt.header.length > 0 ? compressed.method | 0x10 : compressed.method;
-    const header = new Uint8Array(2 + nameBytes.length + 4 + 4 + 1 + 4);
+    const header = new Uint8Array(2 + nameBytes.length + 4 + 4 + 1 + 1 + 4);
     const view = new DataView(header.buffer);
     u16(view, 0, nameBytes.length);
     header.set(nameBytes, 2);
     let p = 2 + nameBytes.length;
     u32(view, p, file.data.length);
-    u32(view, p + 4, fnv32(file.data));
-    header[p + 8] = finalMethod;
-    u32(view, p + 9, finalPacked.length);
+    u32(view, p + 4, checksum);
+    header[p + 8] = compressedMethod;
+    header[p + 9] = flags;
+    u32(view, p + 10, finalPacked.length);
     parts.push(header, finalPacked);
     reports.push({
       name,
       original: file.data.length,
       packed: finalPacked.length,
-      method: compressed.methodName,
+      method: methodLabel,
       front,
-      seated: compressed.seated,
-      booked: compressed.booked,
+      seated,
+      booked,
+      lossy,
     });
   }
 
   const payload = concat(parts);
   const out = new Uint8Array(8 + payload.length);
   out.set(MAGIC, 0);
-  out[4] = 1;
-  out[5] = 0;
+  out[4] = VERSION_V2;
+  out[5] = effort === "hybrid" ? FLAG_LOSSY : 0;
   out[6] = files.length & 255;
   out[7] = (files.length >>> 8) & 255;
   out.set(payload, 8);
@@ -159,9 +195,11 @@ export function packFiles(
   const restoreStarted = now();
   const opened = openPack(out);
   if (opened.length !== files.length) throw new Error("ResZ restore check failed.");
-  for (let i = 0; i < files.length; i++) {
-    if (fnv32(opened[i]!.data) !== fnv32(files[i]!.data)) {
-      throw new Error("ResZ restore check failed.");
+  if (effort !== "hybrid") {
+    for (let i = 0; i < files.length; i++) {
+      if (fnv32(opened[i]!.data) !== fnv32(files[i]!.data)) {
+        throw new Error("ResZ restore check failed.");
+      }
     }
   }
   const restoreMs = now() - restoreStarted;
@@ -179,7 +217,8 @@ export function packFiles(
 export function openPack(bytes: Uint8Array): OpenedFile[] {
   if (!isResz(bytes)) throw new Error("This is not a ResZ pack.");
   if (bytes.length < 8) throw new Error("ResZ pack is truncated.");
-  if (bytes[4] !== 1) throw new Error("This ResZ pack needs a newer reader.");
+  const version = bytes[4]!;
+  if (version !== VERSION_V1 && version !== VERSION_V2) throw new Error("This ResZ pack needs a newer reader.");
   const count = bytes[6]! | (bytes[7]! << 8);
   if (count < 1 || count > MAX_FILES) throw new Error("ResZ pack has a bad file count.");
 
@@ -187,19 +226,28 @@ export function openPack(bytes: Uint8Array): OpenedFile[] {
   let p = 8;
   let claimed = 0;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const recTail = version === VERSION_V2 ? 14 : 13;
 
   for (let n = 0; n < count; n++) {
     if (p + 2 > bytes.length) throw new Error("ResZ pack is truncated.");
     const nameLen = view.getUint16(p, true);
     p += 2;
-    if (nameLen > 180 || p + nameLen + 13 > bytes.length) throw new Error("ResZ pack is truncated.");
+    if (nameLen > 180 || p + nameLen + recTail > bytes.length) throw new Error("ResZ pack is truncated.");
     const name = safeName(new TextDecoder().decode(bytes.subarray(p, p + nameLen)));
     p += nameLen;
     const size = view.getUint32(p, true);
     const sum = view.getUint32(p + 4, true);
     const method = bytes[p + 8]!;
-    const packedLen = view.getUint32(p + 9, true);
-    p += 13;
+    let flags = 0;
+    let packedLen: number;
+    if (version === VERSION_V2) {
+      flags = bytes[p + 9]!;
+      packedLen = view.getUint32(p + 10, true);
+      p += 14;
+    } else {
+      packedLen = view.getUint32(p + 9, true);
+      p += 13;
+    }
     claimed += size;
     if (size > MAX_FILE_BYTES || claimed > MAX_PACK_BYTES || p + packedLen > bytes.length) {
       throw new Error("ResZ block is out of range.");
@@ -207,7 +255,12 @@ export function openPack(bytes: Uint8Array): OpenedFile[] {
     const packed = bytes.subarray(p, p + packedLen);
     p += packedLen;
     let data: Uint8Array;
-    if (method & 0x10) {
+    const lossy = version === VERSION_V2 && (flags & FLAG_LOSSY) !== 0;
+    const hasFormat = version === VERSION_V2 ? (flags & FLAG_FORMAT) !== 0 : (method & 0x10) !== 0;
+    const codecMethod = version === VERSION_V2 ? method : method & ~0x10;
+    if (lossy || (codecMethod & 0x7f) === METHOD_HYBRID) {
+      data = decodeHybridWav(packed);
+    } else if (hasFormat) {
       if (packed.length < 2) throw new Error("ResZ format prefix truncated.");
       let hLen = packed[0]! | (packed[1]! << 8);
       let cursor = 2;
@@ -222,13 +275,13 @@ export function openPack(bytes: Uint8Array): OpenedFile[] {
       const header = packed.subarray(cursor, cursor + hLen);
       const body = packed.subarray(cursor + hLen);
       const payloadSize = size - hLen;
-      let payload = decompressBytes(body, payloadSize, method & ~0x10);
+      let payload = decompressBytes(body, payloadSize, codecMethod);
       if (mode === 1) payload = interleaveStereo(payload, "planar");
       else if (mode === 2) payload = interleaveStereo(payload, "midside");
       else if (mode !== 0) throw new Error("ResZ stereo front-end is unknown.");
       data = formatBack("raw", payload, header);
     } else {
-      data = decompressBytes(packed, size, method);
+      data = decompressBytes(packed, size, codecMethod);
     }
     if (fnv32(data) !== sum) throw new Error(`${name} failed its restore check.`);
     files.push({ name, data });
@@ -251,6 +304,11 @@ export function labelFor(method: MethodName): string {
   if (method === "pcm1") return "PCM step";
   if (method === "pcm2") return "PCM channel";
   if (method === "pcm4") return "PCM order-2";
+  if (method === "range") return "Range residual";
+  if (method === "lms") return "LMS cascade";
+  if (method === "mix") return "Context mix";
+  if (method === "med") return "MED image";
+  if (method === "hybrid") return "Hybrid LOSSY";
   return "Split residual";
 }
 

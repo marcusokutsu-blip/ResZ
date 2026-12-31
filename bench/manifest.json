@@ -1,0 +1,164 @@
+{
+  "note": "Corpus files are not committed. The compare script locates them, downloads sources, or generates the synthetic files. SHA-256 values are of the exact files used in the 0.3.0 comparison.",
+  "audio": [
+    {
+      "name": "classical_allegro.wav",
+      "sha256": "87ffc5878071d5d279eeb4d419241247b559f3ef10389e1b24f0c29f6d63815c",
+      "bytes": 3528078,
+      "license": "Public Domain Mark 1.0",
+      "source": "https://archive.org/download/geniesduclassique_vol1no01/1-01%20Concerto%20En%20La%20Mineur%20_%20Allegro.flac",
+      "prepare": "Decode to 16-bit 44.1 kHz stereo PCM WAV and keep the first 20 seconds."
+    },
+    {
+      "name": "solo_gavotte.wav",
+      "sha256": "8d0a0755b77f8567620c92e7a9f241d413365520f89b596e6958b280a9b2e0eb",
+      "bytes": 1764078,
+      "license": "CC0 1.0",
+      "source": "https://archive.org/download/gavotte_202505/Gavotte.flac",
+      "prepare": "Decode to 16-bit 44.1 kHz mono PCM WAV and keep the first 20 seconds."
+    },
+    {
+      "name": "modern_rock.wav",
+      "sha256": "2cac986c649173d7861a5293fdde84513d77780241d5517604d7bfbc3995af97",
+      "bytes": 3528236,
+      "license": "CC0 1.0",
+      "source": "https://archive.org/download/nemertines-mechta-o-mechte/Nemertines%20-%20Mechta%20O%20Mechte%20-%2001%20You%20Are%20The%20Centre%20Of%20The%20Universe.flac",
+      "prepare": "Decode the 24-bit FLAC to 16-bit 44.1 kHz stereo PCM WAV and keep the first 20 seconds."
+    },
+    {
+      "name": "live_band.wav",
+      "sha256": "f0aaee8d76fa2187186bec9f47e518ad9a0e88bc6851905b9ecc5555040a7ad2",
+      "bytes": 3528200,
+      "license": "CC0 1.0",
+      "source": "https://archive.org/download/os-mortos-en-vivo-poblarte-06-09-2025/01.%20Impuestos.flac",
+      "prepare": "Decode the 24-bit FLAC to 16-bit 44.1 kHz stereo PCM WAV and keep the first 20 seconds."
+    },
+    {
+      "name": "speech_interview.wav",
+      "sha256": "4bd868162151459fd0a5ecdf5405d2eb3d5130f358a8c2161d1b85419da6b468",
+      "bytes": 3528078,
+      "license": "CC0 1.0",
+      "source": "https://archive.org/download/HankWilliamsIiiInterviewFeb192011/HankIiiRadioEdit.flac",
+      "prepare": "Decode to 16-bit 44.1 kHz stereo PCM WAV and keep the first 20 seconds."
+    },
+    {
+      "name": "synth_sine_mono.wav",
+      "sha256": "dfbee11d51d9db9c83631a5a0aab52490a0761d375fcbbf2d0c35f8286c281be",
+      "bytes": 32044,
+      "license": "ResZ repository (generated)",
+      "source": "generated",
+      "prepare": "1 second, 16 kHz, 16-bit mono, 220 Hz sine, amplitude 8000. Same generator as test/bench.ts."
+    },
+    {
+      "name": "synth_chord_stereo.wav",
+      "sha256": "0947cc6b8275ff7fab8db1cfb01d208c6c2195f81d23bde4634fb574d59ddf32",
+      "bytes": 64044,
+      "license": "ResZ repository (generated)",
+      "source": "generated",
+      "prepare": "1 second, 16 kHz, 16-bit stereo chord with a slow envelope. Same generator as test/bench.ts."
+    },
+    {
+      "name": "synth_mix.wav",
+      "sha256": "95d36448acd3fb2c57e2ea627d5b082d95b1ab14576234a5c81d8741a686c613",
+      "bytes": 32044,
+      "license": "ResZ repository (generated)",
+      "source": "generated",
+      "prepare": "1 second, 16 kHz, 16-bit mono bass, chord, and noise. Same generator as test/bench.ts."
+    }
+  ],
+  "images": [
+    {
+      "name": "kodim01.ppm",
+      "sha256": "998ccf0be59a31ed12dfc2296a957f5363e35043e47ee232932ca5f1039e8628",
+      "bytes": 1179663,
+      "license": "Kodak PhotoCD public research test suite, freely redistributable for research and benchmarking",
+      "source": "https://r0k.us/graphics/kodak/kodak/kodim01.png",
+      "prepare": "Convert the PNG to 8-bit P6 PPM."
+    },
+    {
+      "name": "kodim05.ppm",
+      "sha256": "d3167a6d9f0461c33a48f18796c58a3b0e80a742ac41bffd4eba16355bc50c87",
+      "bytes": 1179663,
+      "license": "Kodak PhotoCD public research test suite, freely redistributable for research and benchmarking",
+      "source": "https://r0k.us/graphics/kodak/kodak/kodim05.png",
+      "prepare": "Convert the PNG to 8-bit P6 PPM."
+    },
+    {
+      "name": "kodim08.ppm",
+      "sha256": "b9e248f779e67e75208db18da7cec9e18ae6f379800e8c9c38edca064d698252",
+      "bytes": 1179663,
+      "license": "Kodak PhotoCD public research test suite, freely redistributable for research and benchmarking",
+      "source": "https://r0k.us/graphics/kodak/kodak/kodim08.png",
+      "prepare": "Convert the PNG to 8-bit P6 PPM."
+    },
+    {
+      "name": "kodim23.ppm",
+      "sha256": "a84c7740f69a5c4920b73dbd901882881bc0c0d94e1051f3bd9287dbd0dec4c6",
+      "bytes": 1179663,
+      "license": "Kodak PhotoCD public research test suite, freely redistributable for research and benchmarking",
+      "source": "https://r0k.us/graphics/kodak/kodak/kodim23.png",
+      "prepare": "Convert the PNG to 8-bit P6 PPM."
+    },
+    {
+      "name": "kodim08_gray.pgm",
+      "sha256": "f560b4c1514e58857ad145fa699d23dcb206815f968bf488b3e36be07441231f",
+      "bytes": 393231,
+      "license": "Kodak PhotoCD public research test suite, freely redistributable for research and benchmarking",
+      "source": "https://r0k.us/graphics/kodak/kodak/kodim08.png",
+      "prepare": "Convert the PNG to 8-bit grayscale P5 PGM."
+    }
+  ],
+  "text": [
+    {
+      "name": "alice29.txt",
+      "sha256": "7467306ee0feed4971260f3c87421154a05be571d944e9cb021a5713700c38f0",
+      "bytes": 152089,
+      "license": "Public domain / Canterbury corpus",
+      "source": "https://github.com/pfalcon/canterbury-corpus/raw/master/canterbury/alice29.txt"
+    },
+    {
+      "name": "fields.c",
+      "sha256": "85d73e354cc50cec76cb5a50537cf8dc035f8cbb8480f9e1cbe2f7d6c23393c7",
+      "bytes": 11150,
+      "license": "Public domain / Canterbury corpus",
+      "source": "https://github.com/pfalcon/canterbury-corpus/raw/master/canterbury/fields.c"
+    },
+    {
+      "name": "kennedy.xls",
+      "sha256": "9af47239ca29dfe20e633f80bbbb9a4cc9783d0803d7b2b5626f42e4c3790420",
+      "bytes": 1029744,
+      "license": "Public domain / Canterbury corpus",
+      "source": "https://github.com/pfalcon/canterbury-corpus/raw/master/canterbury/kennedy.xls"
+    },
+    {
+      "name": "plrabn12.txt",
+      "sha256": "07e2e0b461af78c7c647cb53dab39de560198e16f799b4516eccf0fbd69f764c",
+      "bytes": 481861,
+      "license": "Public domain / Canterbury corpus",
+      "source": "https://github.com/pfalcon/canterbury-corpus/raw/master/canterbury/plrabn12.txt"
+    },
+    {
+      "name": "ptt5",
+      "sha256": "0ec3a75089bb52342813496b17e51377bc9eba3cb519a444d67025354841d650",
+      "bytes": 513216,
+      "license": "Public domain / Canterbury corpus",
+      "source": "https://github.com/pfalcon/canterbury-corpus/raw/master/canterbury/ptt5"
+    },
+    {
+      "name": "telemetry.csv",
+      "sha256": "e0325cb7a9c72d1542c208bb54b69ff6765f3a827b4a168e33a32e68bd4bb1a9",
+      "bytes": 1012198,
+      "license": "Generated for this comparison (seed 42)",
+      "source": "generated",
+      "prepare": "bench/gen_text.py"
+    },
+    {
+      "name": "server.log",
+      "sha256": "d8a16fb725c487d7b2126cdb55bab0f312d29aee827fcfbff2db2e5789ac5969",
+      "bytes": 889351,
+      "license": "Generated for this comparison (seed 42)",
+      "source": "generated",
+      "prepare": "bench/gen_text.py"
+    }
+  ]
+}

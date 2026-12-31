@@ -23,6 +23,10 @@
  */
 
 import { deflateRawSync, inflateRawSync } from "node:zlib";
+import { decodeSeatA, encodeSeatA } from "./seat-a.ts";
+import { decodeSeatB, encodeSeatB } from "./seat-b.ts";
+import { decodeSeatC, encodeSeatC } from "./seat-c.ts";
+import { decodeSeatD, encodeSeatD } from "./seat-d.ts";
 
 export type Effort = "flash" | "tight";
 
@@ -40,7 +44,12 @@ export type MethodName =
   | "flat"
   | "pcm1"
   | "pcm2"
-  | "pcm4";
+  | "pcm4"
+  | "range"
+  | "lms"
+  | "mix"
+  | "med"
+  | "hybrid";
 
 export type Compressed = {
   method: number;
@@ -86,12 +95,30 @@ const METHOD_NAME: MethodName[] = [
   "pcm1",
   "pcm2",
   "pcm4",
+  "range",
+  "lms",
+  "mix",
+  "med",
+  "hybrid",
 ];
 
 const PURE_METHODS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13];
 
+export const METHOD_RANGE = 14;
+export const METHOD_LMS = 15;
+export const METHOD_MIX = 16;
+export const METHOD_MED = 17;
+export const METHOD_HYBRID = 18;
+
+/** Seat id with entropy/stage flags stripped. New seats use ids 14–18. */
+export function seatId(method: number): number {
+  const low = method & 0x7f;
+  if (low >= 14 && low <= 18) return low;
+  return method & 0x0f;
+}
+
 export function methodName(method: number): MethodName {
-  return METHOD_NAME[method & 0x0f] ?? "stored";
+  return METHOD_NAME[seatId(method)] ?? "stored";
 }
 
 class Writer {
@@ -812,6 +839,66 @@ export function compressBytes(src: Uint8Array, effort: Effort = "flash"): Compre
     }
   }
 
+  // New 0.3 seats. Size-gated against the old seats, so periodic tones and
+  // long-run binaries can still win on the LZ seats.
+  if (src.length >= 32 && src.length <= 8_000_000) {
+    const range = encodeSeatA(src);
+    if (range) {
+      const metrics = residualMetrics(src);
+      best = consider(best, {
+        method: METHOD_RANGE,
+        methodName: "range",
+        packed: range,
+        seated: 0,
+        booked: src.length,
+        reconstructible: metrics.reconstructible,
+        phiInt: metrics.phiInt,
+      });
+    }
+  }
+  if (effort === "tight" && src.length >= 64 && src.length <= 8_000_000) {
+    const lms = encodeSeatB(src);
+    if (lms) {
+      const metrics = residualMetrics(src);
+      best = consider(best, {
+        method: METHOD_LMS,
+        methodName: "lms",
+        packed: lms,
+        seated: 0,
+        booked: src.length,
+        reconstructible: metrics.reconstructible,
+        phiInt: metrics.phiInt,
+      });
+    }
+    const med = encodeSeatD(src);
+    if (med) {
+      const metrics = residualMetrics(src);
+      best = consider(best, {
+        method: METHOD_MED,
+        methodName: "med",
+        packed: med,
+        seated: 0,
+        booked: src.length,
+        reconstructible: metrics.reconstructible,
+        phiInt: metrics.phiInt,
+      });
+    }
+  }
+  const pnm = src.length >= 10 && src[0] === 0x50 && (src[1] === 0x35 || src[1] === 0x36);
+  if (effort === "tight" && !pnm && src.length >= 32 && src.length <= 2_000_000) {
+    const mix = encodeSeatC(src);
+    const metrics = residualMetrics(src);
+    best = consider(best, {
+      method: METHOD_MIX,
+      methodName: "mix",
+      packed: mix,
+      seated: 0,
+      booked: src.length,
+      reconstructible: metrics.reconstructible,
+      phiInt: metrics.phiInt,
+    });
+  }
+
   if ((best.method & ENTROPY) === 0) best = withEntropy(best);
   return best;
 }
@@ -832,7 +919,7 @@ export function decompressBytes(packed: Uint8Array, size: number, method: number
   const body = inflated instanceof Uint8Array ? inflated : new Uint8Array(inflated);
   const hasStage2 = (method & STAGE2) !== 0;
   const hasStage3 = (method & STAGE3) !== 0;
-  const seat = method & 0x0f;
+  const seat = seatId(method);
 
   if (seat === 0) {
     if (body.length !== size) throw new Error("Stored ResZ block has the wrong length.");
@@ -842,6 +929,11 @@ export function decompressBytes(packed: Uint8Array, size: number, method: number
     if (hasStage2 || hasStage3) throw new Error("ResZ flat seat has no outer residual.");
     return flatExpand(body, size);
   }
+  if (seat === METHOD_RANGE) return decodeSeatA(body, size);
+  if (seat === METHOD_LMS) return decodeSeatB(body, size);
+  if (seat === METHOD_MIX) return decodeSeatC(body, size);
+  if (seat === METHOD_MED) return decodeSeatD(body, size);
+  if (seat === METHOD_HYBRID) throw new Error("Hybrid LOSSY blocks are opened at the pack layer.");
   if (seat < 1 || seat > 13) throw new Error("Unknown ResZ method.");
 
   let recovered: Uint8Array;
