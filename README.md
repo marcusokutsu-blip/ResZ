@@ -2,7 +2,7 @@
 
 Lossless residual quantizer. Pack any file, including WAV, MP3, and MP4, and restore every byte.
 
-ResZ tries a set of reversible residual "seats" on each file, keeps the smallest exact encoding, and stores the file unchanged when no seat is smaller. Opening a `.resz` pack writes the original bytes and file names back, and each file is checked with FNV-1a. TypeScript, run directly on Node 22 or newer. Version 0.3.0.
+ResZ tries a set of reversible residual "seats" on each file, keeps the smallest exact encoding, and stores the file unchanged when no seat is smaller. Opening a `.resz` pack writes the original bytes and file names back, and each file is checked with FNV-1a. The codec is implemented in Rust and compiled to WebAssembly. The TypeScript API calls that module, and falls back to the pure TypeScript codec when WASM is not available. Node 22 or newer. Version 0.3.1.
 
 ## How it works
 
@@ -74,10 +74,13 @@ Hybrid takes a 16-bit PCM WAV, chooses a per-block right shift from a Bark-band 
 CLI:
 
 ```bash
-node --experimental-strip-types src/cli.ts pack --tight track.wav -o track.resz
-node --experimental-strip-types src/cli.ts pack --hybrid track.wav -o track.hybrid.resz
-node --experimental-strip-types src/cli.ts open track.resz -d out
+cargo build --release --manifest-path rust/resz-core/Cargo.toml
+./rust/resz-core/target/release/resz pack --tight track.wav -o track.resz
+./rust/resz-core/target/release/resz pack --hybrid track.wav -o track.hybrid.resz
+./rust/resz-core/target/release/resz open track.resz -d out
 ```
+
+The TypeScript CLI in `src/cli.ts` still works and uses the same pack path.
 
 `--hybrid` prints a LOSSY warning. SNR, segmental SNR, and Bark-band noise-to-mask ratio (NMR) are objective proxies. They are not a listening test.
 
@@ -98,7 +101,7 @@ const restored = openRelease(release.packs.map((pack) => pack.bytes));
 - Up to 24 files per pack (`MAX_FILES`), sharing that 1 GiB.
 - File names are stored as the base name only, at most 120 characters. Path separators are stripped.
 - Tight tries the mixer only up to 2,000,000 bytes, and the LMS seat only up to 8,000,000 bytes. Larger files still use the 0.2 seats.
-- The LMS and mixer seats are pure TypeScript. On this host a 20 second 44.1 kHz stereo WAV takes about 2–3 minutes to pack tight, and a few seconds to open. Decode of a MED image is well under a second. A WASM build is not shipped.
+- Tight packing still tries the 0.2 seats before the LMS and mixer seats, so encode time is the seat search plus the winning seat.
 - Hybrid mode accepts 16-bit PCM WAV, mono or stereo, only.
 - A live send moves the pack in 6,000-byte chunks (`src/share.ts`). A larger pack means more chunks on the same channel. The room code only introduces the two browsers; the bytes are not stored on a server.
 
@@ -120,7 +123,20 @@ The TypeScript LMS and MED seats land within a few dozen bytes of the C++ sandbo
 | `solo_gavotte.wav` | 1,764,078 | 813,657 (46.12%) | 832,450 (47.19%) | 824,560 (46.74%) | 1,394,824 (79.07%) | 1,590,811 (90.18%) | 1,287,638 (72.99%) |
 | `speech_interview.wav` | 3,528,078 | 998,184 (28.29%) | 1,028,434 (29.15%) | 973,232 (27.59%) | 1,996,156 (56.58%) | 2,336,415 (66.22%) | 1,936,092 (54.88%) |
 
-Median packed size versus ResZ 0.2.0 tight on these five files is about 30% smaller. ResZ wins four of five against `flac -8 -e -p`. WavPack is smaller on `modern_rock.wav` and `speech_interview.wav`. Encode of a 20 second stereo clip is about 130–170 seconds in this TypeScript build; decode is about 3–5 seconds.
+Median packed size versus ResZ 0.2.0 tight on these five files is about 30% smaller. ResZ wins four of five against `flac -8 -e -p`. WavPack is smaller on `modern_rock.wav` and `speech_interview.wav`.
+
+### Speed, tight pack, this host
+
+Times are encode / decode. Rust is the native CLI. WASM is the module loaded by the TypeScript API. TypeScript is the fallback path (`RESZ_FORCE_TS=1`).
+
+| File | Rust native | WASM | TypeScript |
+| --- | --- | --- | --- |
+| `classical_allegro.wav` (20 s stereo) | 51.0 s / 1.20 s | 69.0 s / 1.57 s | 121.2 s / 3.76 s |
+| `solo_gavotte.wav` (20 s mono) | 13.1 s / 0.65 s | 17.1 s / 0.58 s | 29.3 s / 1.66 s |
+| `kodim23.ppm` | 21.8 s / 0.06 s | 28.5 s / 0.06 s | 32.2 s / 0.15 s |
+| `alice29.txt` | 3.41 s / 0.35 s | 3.72 s / 0.24 s | 4.43 s / 0.60 s |
+
+Rust, WASM, and the TypeScript fallback wrote byte-identical packs for the 20-file comparison corpus.
 
 ### Synthetic audio
 
@@ -187,7 +203,21 @@ MP3 and MP4 are already entropy-coded, so they usually stay close to their origi
 npm test
 ```
 
-`npm test` runs seven scripts: a round trip of a generated WAV, MP3, MP4, and text file in one pack (flash and tight), refinement checks, a residual-token round trip, multi-pack release checks, the sim bench, a large-file check, and 0.3 seat checks (WAV mono/stereo, PGM/PPM, text/CSV/log, random bytes, empty and tiny files, a version-1 pack, and hybrid bitrate/SNR bounds). The round-trip test builds its own media files and does not need ffmpeg.
+```bash
+cargo test --manifest-path rust/resz-core/Cargo.toml
+npm test
+```
+
+`npm test` runs the round-trip, refinement, token, release, sim bench, large-file, 0.3 seat, parity, and fuzz checks. The round-trip test builds its own media files and does not need ffmpeg. `cargo test` opens truncated and flipped packs and requires an error rather than a panic.
+
+## Build
+
+```bash
+cargo build --release --manifest-path rust/resz-core/Cargo.toml
+bash scripts/build-wasm.sh
+```
+
+`scripts/build-wasm.sh` needs a wasi-sdk clang and `wasm-bindgen` 0.2.100. The built `wasm/resz.wasm` and `wasm/resz.js` are in the repository. Set `RESZ_FORCE_TS=1` to use the TypeScript codec.
 
 ## Format and file types
 
@@ -198,7 +228,9 @@ npm test
 ## Layout
 
 ```text
-src/codec.ts       seat codec: residuals, copy-coding, entropy stage, dual-inverse chain
+rust/resz-core     Rust codec, CLI, and WASM source
+wasm/              built WASM module and JS glue
+src/codec.ts       TypeScript fallback seat codec
 src/rc.ts          integer range coder and residual models
 src/seat-a.ts      range seat
 src/seat-b.ts      LMS cascade seat

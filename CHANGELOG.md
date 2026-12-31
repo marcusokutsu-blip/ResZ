@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1 — 2026-12-31
+
+Rust and WASM port of the 0.3.0 codec. The pack format is unchanged: writers still emit version 2, and the mixer uses the same fixed stretch/squash tables as the TypeScript codec.
+
+- Native CLI: `resz pack` and `resz open`, with `--flash`, `--tight`, and `--hybrid`.
+- The TypeScript API loads `wasm/resz.wasm` when it can, and keeps the TypeScript codec as a fallback.
+- Rust, WASM, and TypeScript packs matched byte for byte on the comparison corpus.
+- GitHub Actions runs `cargo test`, the WASM build, and `npm test`.
+
 ## 0.3.0 — 2026-12-31
 
 Lossless seats from the sandbox comparison, plus an opt-in LOSSY hybrid mode.

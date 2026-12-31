@@ -1,0 +1,30 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Native build and cargo test
+        run: |
+          cargo build --release --manifest-path rust/resz-core/Cargo.toml
+          cargo test --manifest-path rust/resz-core/Cargo.toml
+      - name: WASM build
+        run: |
+          curl -fsSL -o /tmp/wasi-sdk.tar.gz https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-24/wasi-sdk-24.0-x86_64-linux.tar.gz
+          tar -xzf /tmp/wasi-sdk.tar.gz -C /tmp
+          echo "WASI_SDK=/tmp/wasi-sdk-24.0-x86_64-linux" >> "$GITHUB_ENV"
+          cargo install wasm-bindgen-cli --version 0.2.100 --locked
+          bash scripts/build-wasm.sh
+      - name: npm test
+        run: npm test
