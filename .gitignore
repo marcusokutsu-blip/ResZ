@@ -2,3 +2,4 @@ node_modules/
 *.resz
 bench/corpus/
 bench/out/
+rust/resz-core/target/

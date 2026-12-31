@@ -1,0 +1,30 @@
+[package]
+name = "resz-core"
+version = "0.3.1"
+edition = "2021"
+description = "ResZ 0.3 lossless residual codec"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[[bin]]
+name = "resz"
+path = "src/bin/resz.rs"
+
+[features]
+default = []
+wasm = ["dep:wasm-bindgen", "dep:js-sys"]
+
+[dependencies]
+wasm-bindgen = { version = "=0.2.100", optional = true }
+js-sys = { version = "=0.3.77", optional = true }
+
+[build-dependencies]
+cc = "1.2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3

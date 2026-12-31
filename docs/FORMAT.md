@@ -2,7 +2,7 @@
 
 Little-endian. One pack is a byte string that starts with `RSZ1`.
 
-Readers accept version 1 (ResZ 0.2.0) and version 2 (ResZ 0.3.0). Writers in 0.3.0 emit version 2.
+Readers accept version 1 (ResZ 0.2.0) and version 2 (ResZ 0.3.0 and 0.3.1). Writers in 0.3.1 still emit version 2. The Rust and WASM builds use the same mixer tables as the TypeScript codec, so the format version does not change.
 
 ## Container
 

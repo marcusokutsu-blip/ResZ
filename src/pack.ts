@@ -10,6 +10,9 @@ import {
 import { formatForward, formatBack } from "./format.ts";
 import { decodeHybridWav, encodeHybridWav } from "./hybrid.ts";
 import { interleaveStereo, parseWav, stereoPlanes } from "./wav.ts";
+import { wasmReady, wasmSync } from "./wasm-api.ts";
+
+await wasmReady;
 
 export const MAX_FILE_BYTES = 0x4000_0000;
 export const MAX_PACK_BYTES = MAX_FILE_BYTES;
@@ -99,6 +102,62 @@ export function packFiles(
     if (original > MAX_PACK_BYTES) {
       throw new Error(`A ResZ pack holds up to ${MAX_PACK_BYTES >>> 20} MiB.`);
     }
+  }
+
+  const wasm = wasmSync();
+  if (wasm) {
+    const t0 = now();
+    const bytes = wasm.pack_bundle(
+      files.map((file) => safeName(file.name)),
+      files.map((file) => file.data),
+      effort,
+    );
+    const packMs = now() - t0;
+    const restoreStarted = now();
+    const opened = openPack(bytes);
+    const restoreMs = now() - restoreStarted;
+    const reports: PackReport[] = files.map((file, i) => ({
+      name: safeName(file.name),
+      original: file.data.length,
+      packed: opened[i]?.data.length ?? 0,
+      method: effort === "hybrid" ? "hybrid" : "stored",
+      front: "none",
+      seated: 0,
+      booked: file.data.length,
+      lossy: effort === "hybrid",
+    }));
+    // packed size in the report is the file record payload, recovered below when possible
+    let cursor = 8;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    for (let i = 0; i < reports.length; i++) {
+      const nameLen = view.getUint16(cursor, true);
+      cursor += 2 + nameLen;
+      const method = bytes[cursor + 8]!;
+      const flags = bytes[cursor + 9]!;
+      const packedLen = view.getUint32(cursor + 10, true);
+      reports[i]!.packed = packedLen;
+      reports[i]!.method = methodName(method);
+      reports[i]!.lossy = (flags & 0x02) !== 0;
+      if (flags & 0x01) {
+        const packed = bytes.subarray(cursor + 14, cursor + 14 + packedLen);
+        if (packed.length >= 3) {
+          const hLen = packed[0]! | (packed[1]! << 8);
+          if (hLen & 0x8000) {
+            const mode = packed[2]!;
+            reports[i]!.front = mode === 1 ? "planar" : mode === 2 ? "midside" : "none";
+          }
+        }
+      }
+      cursor += 14 + packedLen;
+    }
+    return {
+      bytes,
+      files: reports,
+      original,
+      packed: bytes.length,
+      packMs,
+      restoreMs,
+    };
   }
 
   const reports: PackReport[] = [];
@@ -215,6 +274,10 @@ export function packFiles(
 }
 
 export function openPack(bytes: Uint8Array): OpenedFile[] {
+  const wasm = wasmSync();
+  if (wasm) {
+    return wasm.open_bundle(bytes).map(([name, data]) => ({ name, data: data instanceof Uint8Array ? data : new Uint8Array(data) }));
+  }
   if (!isResz(bytes)) throw new Error("This is not a ResZ pack.");
   if (bytes.length < 8) throw new Error("ResZ pack is truncated.");
   const version = bytes[4]!;

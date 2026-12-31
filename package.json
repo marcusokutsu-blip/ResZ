@@ -1,11 +1,13 @@
 {
   "name": "resz",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "description": "Lossless residual quantizer. Any file type, exact restore.",
   "scripts": {
-    "test": "node --experimental-strip-types test/roundtrip.ts && node --experimental-strip-types test/refine.ts && node --experimental-strip-types test/kdropz.ts && node --experimental-strip-types test/prerelease.ts && node --experimental-strip-types test/bench.ts && node --experimental-strip-types test/large.ts && node --experimental-strip-types test/v030.ts",
+    "test": "node --experimental-strip-types test/roundtrip.ts && node --experimental-strip-types test/refine.ts && node --experimental-strip-types test/kdropz.ts && node --experimental-strip-types test/prerelease.ts && node --experimental-strip-types test/bench.ts && node --experimental-strip-types test/large.ts && node --experimental-strip-types test/v030.ts && node --experimental-strip-types test/parity.ts && node --experimental-strip-types test/fuzz.ts",
+    "build:wasm": "bash scripts/build-wasm.sh",
+    "build:native": "cargo build --release --manifest-path rust/resz-core/Cargo.toml",
     "bench": "node --experimental-strip-types bench/compare.ts"
   },
   "engines": {
